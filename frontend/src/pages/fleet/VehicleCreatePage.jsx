@@ -1,3 +1,4 @@
+import CarrierProfileGuard from '../../components/common/CarrierProfileGuard'
 import { useQueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { transportersApi } from '../../api/commerce.api'
@@ -15,6 +16,10 @@ import { Select } from '../../components/ui/select'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/card'
 
 export default function VehicleCreatePage() {
+  return <CarrierProfileGuard><RegistrationForm /></CarrierProfileGuard>
+}
+
+function RegistrationForm() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { user } = useAuth()
@@ -66,8 +71,8 @@ export default function VehicleCreatePage() {
           return
         }
       }
-      if (tempMin !== null && tempMax !== null && tempMin > tempMax) {
-        setError('Minimum temperature cannot be greater than maximum temperature.')
+      if (tempMin === null || tempMax === null || tempMin >= tempMax) {
+        setError('Enter both temperature limits with the minimum below the maximum.')
         return
       }
     }

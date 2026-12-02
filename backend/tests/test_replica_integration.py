@@ -130,14 +130,14 @@ async def test_concurrent_shipment_vehicle_claim(db):
         "user_id": transporter_user, "approval_status": "APPROVED", "is_active": True,
     })).inserted_id
     vehicle_id = (await db.vehicles.insert_one({
-        "transporter_id": str(transporter_id), "vehicle_id": "VEH-1",
+        "transporter_id": str(transporter_id), "vehicle_id": "VEH-1", "category": "REFRIGERATED_TRUCK",
         "max_payload_kg": 1000, "refrigeration_available": True,
         "status": "AVAILABLE",
     })).inserted_id
     driver_ids = []
     for number in (1, 2):
         driver_ids.append((await db.drivers.insert_one({
-            "transporter_id": str(transporter_id), "driver_id": f"DRV-{number}",
+            "transporter_id": str(transporter_id), "driver_id": f"DRV-{number}", "user_id": str(ObjectId()),
             "status": "AVAILABLE",
         })).inserted_id)
     requests = []
@@ -152,7 +152,7 @@ async def test_concurrent_shipment_vehicle_claim(db):
             "batch_ids": [str(batch)], "package_count": 1,
         })).inserted_id
         quote_id = (await db.freight_quotations.insert_one({
-            "quotation_id": f"FQ-{number}", "booking_id": str(booking_id),
+            "proposed_vehicle_category": "REFRIGERATED_TRUCK", "quotation_id": f"FQ-{number}", "booking_id": str(booking_id),
             "transporter_id": str(transporter_id), "status": "ACCEPTED",
         })).inserted_id
         await db.freight_bookings.update_one({"_id": booking_id},
@@ -254,7 +254,7 @@ async def test_six_role_lifecycle_and_ledger(db):
         {"role": "TRANSPORTER", "sub": transporter_user}, db)
     await freight_quotes.accept_freight_quotation(quote.id, {"role": "BUYER", "sub": buyer}, db)
     vehicle_id = (await db.vehicles.insert_one({
-        "vehicle_id": "VEH-LIFECYCLE", "transporter_id": str(transporter_id),
+        "category": "REFRIGERATED_TRUCK", "vehicle_id": "VEH-LIFECYCLE", "transporter_id": str(transporter_id),
         "max_payload_kg": 1000, "refrigeration_available": True,
         "temperature_min": 5, "temperature_max": 15, "status": "AVAILABLE",
     })).inserted_id
@@ -278,6 +278,7 @@ async def test_six_role_lifecycle_and_ledger(db):
     await delivery.confirm_delivery(shipment.id, delivery.ConfirmDeliveryRequest(
         delivered_quantity_kg=100, received_by="Bengaluru Buyer"),
         {"role": "BUYER", "sub": buyer}, db)
+    assert (await db.freight_bookings.find_one({"_id": ObjectId(booking.id)}))["status"] == "COMPLETED"
     assert (await db.shipments.find_one({"_id": ObjectId(shipment.id)}))["status"] == "DELIVERED"
     assert (await verify_ledger_integrity(db))["valid"]
     assert await reconcile(db) == []
@@ -385,3 +386,59 @@ async def test_demo_seed_idempotent_and_preserves_existing_data(db, monkeypatch)
     warehouse = await db.warehouses.find_one({})
     assert warehouse['cold_storage_capacity_kg'] >= 2000
     assert (await verify_ledger_integrity(db))['valid']
+
+
+@pytest.mark.parametrize("status,usable,damaged,expected", [
+    ("CANCELLED", 60, 20, 60),
+    ("CANCELLED", 0, 100, 0),
+    ("PARTIALLY_DELIVERED", 10, 0, 10),
+])
+async def test_only_inspected_usable_returns_become_sellable(db, status, usable, damaged, expected):
+    from app.api.v1.endpoints import shipments
+    from datetime import datetime, timezone
+
+    farmer, manager, buyer, wh, batch = await stock_fixture(db)
+    await receive(db, manager, wh, batch)
+    buyer_user = {"role": "BUYER", "sub": buyer}
+    order = await purchase_orders.create_purchase_order(
+        purchase_orders.PurchaseOrderCreate(produce_type="TOMATO", batch_id=str(batch),
+            requested_quantity_kg=100, unit_price_paise=100, preferred_delivery_date=date.today() + timedelta(days=1)),
+        buyer_user, db)
+    await purchase_orders.accept_purchase_order(order.id, {"role": "FARMER", "sub": farmer}, db)
+    shipment_id = ObjectId()
+    await db.shipments.insert_one({
+        "_id": shipment_id, "shipment_id": "SHIP-RETURN", "status": status,
+        "buyer_id": buyer, "farmer_id": farmer, "purchase_order_id": order.id,
+        "booking_id": "booking", "accepted_quotation_id": "quote", "transporter_id": "transporter",
+        "vehicle_id": "vehicle", "driver_id": "driver", "cargo_quantity_kg": 100, "package_count": 1,
+        "actual_dispatch_time": datetime.now(timezone.utc), "loaded_weight_kg": 100,
+    })
+    if status == "PARTIALLY_DELIVERED":
+        await db.delivery_reports.insert_one({"shipment_id": str(shipment_id), "delivered_quantity_kg": 90})
+        await db.purchase_orders.update_one({"_id": ObjectId(order.id)}, {"$set": {"status": "FULFILLED"}})
+    receipt = await shipments.receive_partial_shipment_return(str(shipment_id),
+        shipments.ShipmentPartialReturn(usable_quantity_kg=usable, damaged_quantity_kg=damaged,
+            received_by="Warehouse inspector", condition="Graded on arrival"),
+        {"role": "WAREHOUSE_MANAGER", "sub": manager}, db)
+    if status == "CANCELLED":
+        assert receipt.unreturned_quantity_kg == 100 - usable - damaged
+        assert (await db.inventory_items.find_one({}))["available_g"] == 0
+        await purchase_orders.cancel_purchase_order(order.id, buyer_user, db)
+        assert await db.ledger_blocks.find_one({"event_type": "PURCHASE_ORDER_CANCELLED"})
+    assert (await db.inventory_items.find_one({}))["available_g"] == expected * 1000
+    assert (await verify_ledger_integrity(db))["valid"]
+    assert await reconcile(db) == []
+
+
+async def test_booking_index_upgrade_retains_cancelled_history(db):
+    from pymongo.errors import DuplicateKeyError
+    from app.db.indexes import create_indexes
+
+    await db.freight_bookings.create_index("purchase_order_id", unique=True, name="one_booking_per_order")
+    await db.freight_bookings.insert_one({"booking_id": "FB-OLD", "purchase_order_id": "order", "status": "CANCELLED"})
+    await create_indexes(db)
+    await create_indexes(db)
+    await db.freight_bookings.insert_one({"booking_id": "FB-NEW", "purchase_order_id": "order", "status": "REQUESTED"})
+    with pytest.raises(DuplicateKeyError):
+        await db.freight_bookings.insert_one({"booking_id": "FB-DUP", "purchase_order_id": "order", "status": "QUOTED"})
+    assert await db.freight_bookings.count_documents({}) == 2

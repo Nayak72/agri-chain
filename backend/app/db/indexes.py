@@ -117,7 +117,17 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     
     # Freight bookings
     await _create_index_safe(db.freight_bookings, "booking_id", unique=True)
-    await _create_index_safe(db.freight_bookings, "purchase_order_id", unique=True, name="one_booking_per_order")
+    await db.freight_bookings.create_index(
+        "purchase_order_id", unique=True, name="one_live_booking_per_order",
+        partialFilterExpression={"status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED", "CONFIRMED", "COMPLETED"]}},
+    )
+    if "one_booking_per_order" in await db.freight_bookings.index_information():
+        from pymongo.errors import OperationFailure
+        try:
+            await db.freight_bookings.drop_index("one_booking_per_order")
+        except OperationFailure as exc:
+            if exc.code != 27:  # Another startup already removed the obsolete index.
+                raise
     await _create_index_safe(db.freight_bookings, "buyer_id")
     await _create_index_safe(db.freight_bookings, "seller_id")
     await _create_index_safe(db.freight_bookings, "status")

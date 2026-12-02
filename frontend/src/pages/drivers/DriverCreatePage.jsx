@@ -1,3 +1,4 @@
+import CarrierProfileGuard from '../../components/common/CarrierProfileGuard'
 import { useQueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { transportersApi } from '../../api/commerce.api'
@@ -10,6 +11,10 @@ import { getApiError } from '../../utils'
 import PageHeader from '../../components/common/PageHeader'
 
 export default function DriverCreatePage() {
+  return <CarrierProfileGuard><RegistrationForm /></CarrierProfileGuard>
+}
+
+function RegistrationForm() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
   const navigate = useNavigate()

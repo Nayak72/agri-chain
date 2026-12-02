@@ -74,8 +74,8 @@ async def create_warehouse_receipt(
     batch = await resolve_doc(db.produce_batches, receipt_data.batch_id, "Batch")
     if batch.get("status") not in ("CREATED", "HARVESTED"):
         raise ConflictError("Batch has already been received or cannot be received")
-    if receipt_data.received_weight_kg > batch["initial_quantity_kg"]:
-        raise ValidationError("Received weight cannot exceed the batch's initial quantity")
+    if receipt_data.received_weight_kg != batch["initial_quantity_kg"]:
+        raise ValidationError("Account for the entire harvest batch in this receipt")
     
     from decimal import Decimal
     total_parts = sum(Decimal(str(value)) for value in (receipt_data.accepted_weight_kg, receipt_data.damaged_weight_kg, receipt_data.rejected_weight_kg))
@@ -151,7 +151,7 @@ async def create_warehouse_receipt(
             "damaged_g": kilograms_to_grams(receipt_data.damaged_weight_kg),
             "rejected_g": kilograms_to_grams(receipt_data.rejected_weight_kg),
             "balance_unit": "g",
-            "status": InventoryStatus.AVAILABLE.value if hasattr(InventoryStatus.AVAILABLE, "value") else InventoryStatus.AVAILABLE,
+            "status": InventoryStatus.REJECTED.value if batch_status == "REJECTED" else InventoryStatus.AVAILABLE.value,
             "storage_location": receipt_data.storage_location,
             "cold_storage": receipt_data.cold_storage,
                 "estimated_shelf_life_end": batch.get("estimated_shelf_life_end"),
@@ -215,7 +215,7 @@ async def list_warehouse_receipts(
     if status:
         query["status"] = status.value if hasattr(status, "value") else status
     
-    receipts = await db.warehouse_receipts.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    receipts = await db.warehouse_receipts.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(WarehouseReceiptResponse, r) for r in receipts]
 
 
@@ -265,5 +265,5 @@ async def list_inventory(
     if status:
         query["status"] = status.value if hasattr(status, "value") else str(status)
     
-    inventory = await db.inventory_items.find(query).sort("estimated_shelf_life_end", 1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    inventory = await db.inventory_items.find(query).sort([("estimated_shelf_life_end", 1), ("_id", 1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(InventoryItemResponse, i) for i in inventory]

@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -16,22 +17,19 @@ const CATEGORIES = ['ALL', 'FRUITS', 'VEGETABLES', 'GRAINS', 'PULSES', 'SPICES',
 export default function ProduceListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('ALL')
 
-  const { data: produce, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['produce'],
-    queryFn: () => produceApi.list().then(res => res.data),
+  const { data: produce, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['produce', page, search, selectedCategory],
+    queryFn: () => produceApi.list({ page, page_size: 20, q: search, category: selectedCategory === 'ALL' ? undefined : selectedCategory }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const produceList = Array.isArray(produce) ? produce : produce?.items || []
-  const filtered = produceList.filter(item => {
-    const matchesSearch = item.name?.toLowerCase().includes(search.toLowerCase()) ||
-      item.produce_type?.toLowerCase().includes(search.toLowerCase())
-    const matchesCat = selectedCategory === 'ALL' || item.category?.toUpperCase() === selectedCategory
-    return matchesSearch && matchesCat
-  })
+  const filtered = produceList
+
 
   const canCreate = String(user?.role || '').toUpperCase() === 'ADMIN'
 
@@ -74,7 +72,7 @@ export default function ProduceListPage() {
           {CATEGORIES.map(cat => (
             <button
               key={cat}
-              onClick={() => setSelectedCategory(cat)}
+              onClick={() => { setPage(1); setSelectedCategory(cat) }}
               className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all ${
                 selectedCategory === cat
                   ? 'bg-[#244634] text-white shadow-xs font-semibold'
@@ -92,14 +90,15 @@ export default function ProduceListPage() {
             type="text"
             placeholder="Search produce..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-9 h-9 text-xs glass-control border-[#E1DDD0] text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
       </div>
 
       {/* Grid */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={produceList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Loading produce catalog...</span>

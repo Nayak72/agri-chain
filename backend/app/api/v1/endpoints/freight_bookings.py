@@ -15,7 +15,7 @@ from app.core.constants import (
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.schemas.validators import validate_date_order, validate_temperature_range
 
 router = APIRouter()
@@ -92,7 +92,7 @@ async def create_freight_booking(
     
     validate_date_order(booking_data.requested_pickup_date, booking_data.required_delivery_date,
                         "requested_pickup_date", "required_delivery_date")
-    validate_temperature_range(booking_data.temperature_min, booking_data.temperature_max)
+    validate_temperature_range(booking_data.temperature_min, booking_data.temperature_max, booking_data.refrigeration_required)
 
     po = await resolve_doc(db.purchase_orders, booking_data.purchase_order_id, "Purchase Order", business_key="order_id")
     
@@ -156,6 +156,8 @@ async def create_freight_booking(
         )
         if claim.matched_count == 0:
             raise ConflictError("Purchase order is no longer accepted")
+        if await db.freight_bookings.find_one({"purchase_order_id": str(po["_id"]), "status": {"$ne": "CANCELLED"}}, session=session):
+            raise ConflictError("An active freight booking already exists for this order")
         result = await db.freight_bookings.insert_one(to_mongo(booking_doc), session=session)
         booking_doc["_id"] = result.inserted_id
         await append_ledger_block(
@@ -181,7 +183,9 @@ async def list_freight_bookings(
     status: Optional[FreightBookingStatus] = None,
     purchase_order_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None,
+    group: Optional[str] = None,
 ):
     query = {}
     if current_user["role"] == UserRole.BUYER:
@@ -193,30 +197,31 @@ async def list_freight_bookings(
         t_id = str(transporter["_id"]) if transporter else None
         if not t_id:
             return []
-        if status == FreightBookingStatus.CONFIRMED:
-            my_quotes = await db.freight_quotations.find({"transporter_id": t_id, "status": "ACCEPTED"}).to_list(None) if t_id else []
-            my_quote_ids = [str(q["_id"]) for q in my_quotes]
-            query["status"] = FreightBookingStatus.CONFIRMED.value
-            query["accepted_quotation_id"] = {"$in": my_quote_ids}
-        elif status:
-            if status not in (FreightBookingStatus.REQUESTED, FreightBookingStatus.QUOTATION_PENDING, FreightBookingStatus.QUOTED):
-                raise ForbiddenError("Not authorized to view these bookings")
-            query["status"] = status.value if hasattr(status, "value") else status
-        else:
-            query["status"] = {"$in": [
-                FreightBookingStatus.REQUESTED.value,
-                FreightBookingStatus.QUOTATION_PENDING.value,
-                FreightBookingStatus.QUOTED.value
-            ]}
+        quotes = await db.freight_quotations.find({"transporter_id": t_id, "status": "ACCEPTED"}, {"_id": 1}).to_list(None)
+        open_statuses = ["REQUESTED", "QUOTATION_PENDING", "QUOTED"]
+        query["$or"] = [
+            {"status": {"$in": open_statuses}},
+            {"accepted_quotation_id": {"$in": [str(q["_id"]) for q in quotes]}},
+        ]
+        if status:
+            query["status"] = status.value
     elif current_user["role"] != UserRole.ADMIN:
         raise ForbiddenError("Not authorized to view freight bookings")
 
     if status and current_user["role"] != UserRole.TRANSPORTER:
         query["status"] = status.value if hasattr(status, "value") else status
+    if group:
+        groups = {"OPEN": ["REQUESTED", "QUOTATION_PENDING", "QUOTED"], "AWARDED": ["CONFIRMED"], "COMPLETED": ["COMPLETED"]}
+        if group not in groups:
+            raise ValidationError("Unknown booking status group")
+        query.setdefault("$and", []).append({"status": {"$in": groups[group]}})
     if purchase_order_id:
         query["purchase_order_id"] = purchase_order_id
     
-    bookings = await db.freight_bookings.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'booking_id', 'pickup_city', 'destination_city', 'preferred_vehicle_category')
+
+    bookings = await db.freight_bookings.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(FreightBookingResponse, b) for b in bookings]
 
 
@@ -285,10 +290,12 @@ async def update_freight_booking(
     now = datetime.now(timezone.utc)
     update_data["updated_at"] = now
 
-    await db.freight_bookings.update_one(
-        {"_id": booking["_id"]},
+    claim = await db.freight_bookings.update_one(
+        {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING"]}},
         {"$set": to_mongo(update_data)}
     )
+    if not claim.matched_count:
+        raise ConflictError("Quoted bookings are locked. Cancel and rebook to change the route or dates.")
 
     updated = await db.freight_bookings.find_one({"_id": booking["_id"]})
     return to_response(FreightBookingResponse, updated)
@@ -318,11 +325,13 @@ async def cancel_freight_booking(
 
     now = datetime.now(timezone.utc)
     async def _transaction(session):
-        await db.freight_bookings.update_one(
-            {"_id": booking["_id"]},
+        claim = await db.freight_bookings.update_one(
+            {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED"]}},
             {"$set": {"status": FreightBookingStatus.CANCELLED.value, "updated_at": now}},
             session=session
         )
+        if not claim.matched_count:
+            raise ConflictError("Booking status changed before cancellation")
         # Reject any submitted quotations
         await db.freight_quotations.update_many(
             {"booking_id": str(booking["_id"]), "status": "SUBMITTED"},

@@ -108,7 +108,7 @@ async def list_checkpoints(
     await assert_can_view_shipment(db, current_user, shipment)
     query["shipment_id"] = str(shipment["_id"])
     
-    checkpoints = await db.route_checkpoints.find(query).sort("recorded_at", 1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    checkpoints = await db.route_checkpoints.find(query).sort([("recorded_at", 1), ("_id", 1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(CheckpointResponse, c) for c in checkpoints]
 
 

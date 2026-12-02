@@ -9,7 +9,7 @@ from app.core.permissions import get_current_user
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import UserRole
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 
 router = APIRouter()
 
@@ -99,7 +99,8 @@ async def list_farms(
     page_size: int = Query(20, ge=1),
     is_active: Optional[bool] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     query = {}
     if current_user["role"] == UserRole.FARMER:
@@ -110,7 +111,10 @@ async def list_farms(
     if is_active is not None:
         query["is_active"] = is_active
     
-    farms = await db.farms.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'name', 'city', 'state')
+
+    farms = await db.farms.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(FarmResponse, f) for f in farms]
 
 

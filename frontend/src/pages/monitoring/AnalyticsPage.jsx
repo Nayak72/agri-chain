@@ -30,6 +30,7 @@ import {
   Tooltip,
   Legend
 } from 'recharts'
+import { useAuth } from '../../context/AuthContext'
 import { analyticsApi } from '../../api/analytics.api'
 import { formatCurrency, formatRupees } from '../../utils'
 import PageHeader from '../../components/common/PageHeader'
@@ -46,34 +47,32 @@ export default function AnalyticsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
+  const { user } = useAuth()
+  const showFleet = ['ADMIN', 'TRANSPORTER'].includes(user?.role)
+  const showFreight = showFleet || ['BUYER', 'FARMER'].includes(user?.role)
   const fetchAllAnalytics = async () => {
     setLoading(true)
     setError(null)
-    try {
-      const [dashRes, freightRes, fleetRes, qualityRes, ccRes] = await Promise.all([
-        analyticsApi.dashboard().catch(() => ({ data: null })),
-        analyticsApi.freight().catch(() => ({ data: null })),
-        analyticsApi.fleet().catch(() => ({ data: null })),
-        analyticsApi.quality().catch(() => ({ data: null })),
-        analyticsApi.coldChain().catch(() => ({ data: null })),
-      ])
-
-      setDashboardData(dashRes.data)
-      setFreightData(freightRes.data)
-      setFleetData(fleetRes.data)
-      setQualityData(qualityRes.data)
-      setColdChainData(ccRes.data)
-    } catch (err) {
-      console.error('Failed to load analytics:', err)
-      setError('Failed to fetch analytics metrics')
-    } finally {
-      setLoading(false)
-    }
+    const sections = [
+      ['Dashboard', analyticsApi.dashboard, setDashboardData],
+      ['Quality', analyticsApi.quality, setQualityData],
+      ['Cold chain', analyticsApi.coldChain, setColdChainData],
+    ]
+    if (showFreight) sections.push(['Freight', analyticsApi.freight, setFreightData])
+    if (showFleet) sections.push(['Fleet', analyticsApi.fleet, setFleetData])
+    const failures = await Promise.all(sections.map(async ([name, fetch, setData]) => {
+      try {
+        setData((await fetch()).data)
+      } catch (err) {
+        setData(null)
+        return err.response?.status === 403 ? `${name} access restricted.` : `Unable to load ${name.toLowerCase()} analytics.`
+      }
+    }))
+    setError(failures.filter(Boolean).join(' '))
+    setLoading(false)
   }
 
-  useEffect(() => {
-    fetchAllAnalytics()
-  }, [])
+  useEffect(() => { fetchAllAnalytics() }, [user?.id, user?.role])
 
   // Prepare chart datasets
   const fleetDistribution = useMemo(() => fleetData ? [
@@ -127,6 +126,7 @@ export default function AnalyticsPage() {
         }
       />
 
+      {loading && <p>Loading analytics…</p>}
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 flex items-center gap-3">
           <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0" />
@@ -148,6 +148,7 @@ export default function AnalyticsPage() {
           Executive Overview
         </button>
         <button
+          hidden={!showFreight}
           onClick={() => setActiveTab('freight')}
           className={`px-4 py-2 rounded-lg font-semibold uppercase tracking-wider transition-colors flex items-center gap-2 ${
             activeTab === 'freight'
@@ -170,6 +171,7 @@ export default function AnalyticsPage() {
           Cold-Chain Quality & SLA
         </button>
         <button
+          hidden={!showFleet}
           onClick={() => setActiveTab('fleet')}
           className={`px-4 py-2 rounded-lg font-semibold uppercase tracking-wider transition-colors flex items-center gap-2 ${
             activeTab === 'fleet'
@@ -183,7 +185,7 @@ export default function AnalyticsPage() {
       </div>
 
       {/* TAB 1: EXECUTIVE OVERVIEW */}
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && dashboardData && (
         <div className="space-y-6">
           {/* Top KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -325,7 +327,7 @@ export default function AnalyticsPage() {
       )}
 
       {/* TAB 2: FREIGHT & FINANCIALS */}
-      {activeTab === 'freight' && (
+      {activeTab === 'freight' && showFreight && freightData && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-xl border border-stone-200 glass-metric p-4 shadow-xs">
@@ -398,7 +400,7 @@ export default function AnalyticsPage() {
       )}
 
       {/* TAB 3: COLD-CHAIN & QUALITY */}
-      {activeTab === 'quality' && (
+      {activeTab === 'quality' && qualityData && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-xl border border-stone-200 glass-metric p-4 shadow-xs">
@@ -466,7 +468,7 @@ export default function AnalyticsPage() {
       )}
 
       {/* TAB 4: FLEET & CAPACITY */}
-      {activeTab === 'fleet' && (
+      {activeTab === 'fleet' && showFleet && fleetData && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-xl border border-stone-200 glass-metric p-4 shadow-xs">

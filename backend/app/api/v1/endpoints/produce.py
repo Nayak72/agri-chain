@@ -95,7 +95,7 @@ async def list_produce(
         ]
         
     total = await db.produce_catalogue.count_documents(query)
-    produce = await db.produce_catalogue.find(query).sort("name", 1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    produce = await db.produce_catalogue.find(query).sort([("name", 1), ("_id", 1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     items = [to_response(ProduceResponse, p) for p in produce]
     return Page(items=items, total=total, page=page, page_size=page_size, has_next=page * page_size < total)
 

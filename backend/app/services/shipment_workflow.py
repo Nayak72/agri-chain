@@ -70,7 +70,7 @@ async def _release_resources(db, shipment, now, session):
 
 
 async def finalize_shipment(db, shipment, outcome, actor_id, actor_role, delivered_qty,
-                            damaged_qty=0.0, missing_qty=0.0, report_hash=None, session=None):
+                            damaged_qty=0.0, missing_qty=0.0, report_hash=None, session=None, rejected_qty=0.0):
     if shipment.get("status") != "OUT_FOR_DELIVERY":
         raise ValidationError("Delivery requires OUT_FOR_DELIVERY status")
     if outcome not in ("DELIVERED", "PARTIALLY_DELIVERED", "DELIVERY_REJECTED"):
@@ -85,6 +85,14 @@ async def finalize_shipment(db, shipment, outcome, actor_id, actor_role, deliver
     )
     if result.matched_count != 1:
         raise ConflictError("Shipment already finalized")
+    if shipment.get("booking_id"):
+        booking = await resolve_doc(db.freight_bookings, shipment["booking_id"], "Freight Booking", business_key="booking_id", session=session)
+        result = await db.freight_bookings.update_one(
+            {"_id": booking["_id"], "status": "CONFIRMED"},
+            {"$set": {"status": "COMPLETED", "updated_at": now}}, session=session,
+        )
+        if not result.matched_count:
+            raise ConflictError("Freight booking changed before delivery")
     po_id = shipment.get("purchase_order_id")
     if po_id:
         result = await db.purchase_orders.update_one(
@@ -101,7 +109,7 @@ async def finalize_shipment(db, shipment, outcome, actor_id, actor_role, deliver
         event_summary=f"Delivery {outcome.lower()} for shipment {shipment.get('shipment_id')}",
         payload={"outcome": outcome, "delivered_quantity_kg": delivered_qty,
                  "damaged_quantity_kg": damaged_qty, "missing_quantity_kg": missing_qty,
-                 "report_sha256": report_hash}, session=session,
+                 "rejected_quantity_kg": rejected_qty, "report_sha256": report_hash}, session=session,
     )
     return await db.shipments.find_one({"_id": shipment["_id"]}, session=session)
 

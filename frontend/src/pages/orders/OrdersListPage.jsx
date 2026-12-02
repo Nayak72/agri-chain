@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -18,22 +19,19 @@ const STATUSES = ['ALL', 'PLACED', 'ACCEPTED', 'REJECTED', 'FULFILLED', 'CANCELL
 export default function OrdersListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
 
-  const { data: orders, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['purchase-orders'],
-    queryFn: () => ordersApi.list().then(res => res.data),
+  const { data: orders, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['purchase-orders', page, search, statusFilter],
+    queryFn: () => ordersApi.list({ page, page_size: 20, q: search, status: statusFilter === 'ALL' ? undefined : statusFilter }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const orderList = Array.isArray(orders) ? orders : orders?.items || []
-  const filtered = orderList.filter(o => {
-    const matchesSearch = o.order_id?.toLowerCase().includes(search.toLowerCase()) ||
-      o.produce_type?.toLowerCase().includes(search.toLowerCase())
-    const matchesStatus = statusFilter === 'ALL' || o.status === statusFilter
-    return matchesSearch && matchesStatus
-  })
+  const filtered = orderList
+
 
   const canCreate = isRoleAllowed(user?.role, [ROLES.BUYER])
 
@@ -78,7 +76,7 @@ export default function OrdersListPage() {
             type="text"
             placeholder="Search order ID or commodity..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-10 glass-control border-[#E1DDD0] text-sm text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
@@ -87,7 +85,7 @@ export default function OrdersListPage() {
           {STATUSES.map(st => (
             <button
               key={st}
-              onClick={() => setStatusFilter(st)}
+              onClick={() => { setPage(1); setStatusFilter(st) }}
               className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all ${
                 statusFilter === st
                   ? 'bg-[#244634] text-white font-semibold shadow-xs'
@@ -101,7 +99,8 @@ export default function OrdersListPage() {
       </div>
 
       {/* Orders Table */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={orderList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Querying trade orders...</span>

@@ -17,15 +17,17 @@ export default function BatchCreatePage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const { data: farms } = useQuery({
+  const farmsQuery = useQuery({
     queryKey: ['farms'],
     queryFn: () => farmsApi.list().then(res => res.data),
   })
+  const farms = farmsQuery.data
 
-  const { data: produceList } = useQuery({
+  const produceListQuery = useQuery({
     queryKey: ['produce'],
     queryFn: () => produceApi.list().then(res => res.data),
   })
+  const produceList = produceListQuery.data
 
   const farmItems = Array.isArray(farms) ? farms : farms?.items || []
   const produceItems = Array.isArray(produceList) ? produceList : produceList?.items || []
@@ -97,6 +99,11 @@ export default function BatchCreatePage() {
       setLoading(false)
     }
   }
+
+  const prerequisites = [farmsQuery, produceListQuery]
+  const failed = prerequisites.find(query => query.isError)
+  if (failed) return <p role="alert">Unable to load registration options. <button onClick={() => failed.refetch()}>Retry</button></p>
+  if (prerequisites.some(query => query.isLoading)) return <p>Loading options…</p>
 
   return (
     <div className="max-w-3xl mx-auto py-4 space-y-6 animate-fade-in-up">

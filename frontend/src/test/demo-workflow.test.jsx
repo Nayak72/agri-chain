@@ -7,10 +7,13 @@ import AuthContext from '../context/AuthContext'
 import FarmsListPage from '../pages/farms/FarmsListPage'
 import FarmCreatePage from '../pages/farms/FarmCreatePage'
 import OrderCreatePage from '../pages/orders/OrderCreatePage'
+import VehicleCreatePage from '../pages/fleet/VehicleCreatePage'
+import DeliveriesListPage from '../pages/deliveries/DeliveriesListPage'
+import { deliveryApi } from '../api/monitoring.api'
 import FreightQuotesPage from '../pages/freight/FreightQuotesPage'
 import { farmsApi, batchesApi } from '../api/agriculture.api'
 import { usersApi } from '../api/users.api'
-import { ordersApi, freightQuotesApi, freightBookingsApi } from '../api/commerce.api'
+import { ordersApi, freightQuotesApi, freightBookingsApi, transportersApi, shipmentsApi } from '../api/commerce.api'
 
 function mount(component, role = 'FARMER') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -61,7 +64,63 @@ it('buyer order derives seller and commodity from available batch without direct
 it.each(['BUYER', 'FARMER', 'ADMIN', 'TRANSPORTER'])('quotation form respects %s role', async role => {
   vi.spyOn(freightQuotesApi, 'list').mockResolvedValue({ data: [] })
   vi.spyOn(freightBookingsApi, 'list').mockResolvedValue({ data: [] })
+  vi.spyOn(transportersApi, 'list').mockResolvedValue({ data: [{ approval_status: 'APPROVED', is_active: true }] })
   mount(<FreightQuotesPage />, role)
+  if (role === 'TRANSPORTER') await screen.findByRole('button', { name: 'Transmit Quotation Bid' })
   await waitFor(() => expect(freightQuotesApi.list).toHaveBeenCalled())
   expect(!!screen.queryByRole('button', { name: 'Transmit Quotation Bid' })).toBe(role === 'TRANSPORTER')
+})
+
+it('directs a carrier without a company profile to onboarding', async () => {
+  vi.spyOn(transportersApi, 'list').mockResolvedValue({ data: [] })
+  mount(<VehicleCreatePage />, 'TRANSPORTER')
+  expect(await screen.findByRole('link', { name: /onboard your company/i })).toHaveAttribute('href', '/transporters')
+  expect(screen.queryByRole('button', { name: /register vehicle asset/i })).not.toBeInTheDocument()
+})
+
+it('explains the company approval requirement for a pending carrier', async () => {
+  vi.spyOn(transportersApi, 'list').mockResolvedValue({ data: [{ approval_status: 'PENDING', is_active: true }] })
+  vi.spyOn(freightQuotesApi, 'list').mockResolvedValue({ data: [] })
+  vi.spyOn(freightBookingsApi, 'list').mockResolvedValue({ data: [] })
+  mount(<FreightQuotesPage />, 'TRANSPORTER')
+  expect(await screen.findByText(/approved by an administrator/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Transmit Quotation Bid' })).not.toBeInTheDocument()
+})
+
+it('loads older farms from the next server page', async () => {
+  farmsApi.list.mockImplementation(async ({ page }) => ({ data: page === 1 ?
+    Array.from({ length: 20 }, (_, i) => ({ id: String(i), name: `Farm ${i}` })) :
+    [{ id: 'older', name: 'Older farm' }] }))
+  mount(<FarmsListPage />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  expect(await screen.findByText('Older farm')).toBeVisible()
+  expect(farmsApi.list).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }))
+})
+
+it('renders a retryable list failure', async () => {
+  farmsApi.list.mockRejectedValueOnce(new Error('unavailable'))
+  mount(<FarmsListPage />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load records')
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+})
+
+it('clears inspection values on shipment changes and rejects negative quantities', async () => {
+  vi.spyOn(shipmentsApi, 'list').mockResolvedValue({ data: [
+    { id: 'one', shipment_id: 'SHIP-1', loaded_weight_kg: 50, status: 'OUT_FOR_DELIVERY' },
+    { id: 'two', shipment_id: 'SHIP-2', loaded_weight_kg: 60, status: 'OUT_FOR_DELIVERY' },
+  ] })
+  vi.spyOn(deliveryApi, 'reports').mockResolvedValue({ data: { items: [] } })
+  mount(<DeliveriesListPage />, 'BUYER')
+  await screen.findByRole('option', { name: 'SHIP-1' })
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'one' } })
+  fireEvent.change(screen.getByLabelText('Received by'), { target: { value: 'Inspector' } })
+  fireEvent.change(screen.getByLabelText('Delivered kg'), { target: { value: '51' } })
+  fireEvent.change(screen.getByLabelText('Damaged kg'), { target: { value: '-1' } })
+  expect(screen.getByRole('button', { name: 'Confirm delivery' })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Rejection reason'), { target: { value: 'Bruised' } })
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'two' } })
+  expect(screen.getByLabelText('Delivered kg')).toHaveValue(60)
+  expect(screen.getByLabelText('Damaged kg')).toHaveValue(0)
+  expect(screen.getByLabelText('Rejection reason')).toHaveValue('')
 })

@@ -398,7 +398,7 @@ async def get_quality_analytics(
 
     # Calculate actual dispatched weight from shipments
     shipment_weight_pipeline = [
-        {"$match": {**query, "status": {"$in": [ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED]}}},
+        {"$match": {**query, "status": {"$in": [ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED, ShipmentStatus.DELIVERY_REJECTED]}}},
         {"$group": {"_id": None, "total_weight": {"$sum": {"$ifNull": ["$loaded_weight_kg", 0]}}}}
     ]
     weight_res = await db.shipments.aggregate(shipment_weight_pipeline).to_list(1)
@@ -412,7 +412,7 @@ async def get_quality_analytics(
             "delivered": {"$sum": "$delivered_quantity_kg"},
             "damaged": {"$sum": "$damaged_quantity_kg"},
             "missing": {"$sum": {"$cond": [{"$eq": ["$status", "REJECTED"]}, 0, "$missing_quantity_kg"]}},
-            "rejected": {"$sum": {"$cond": [{"$eq": ["$status", "REJECTED"]}, "$missing_quantity_kg", 0]}},
+            "rejected": {"$sum": {"$cond": [{"$eq": ["$status", "REJECTED"]}, {"$ifNull": ["$rejected_quantity_kg", "$missing_quantity_kg"]}, 0]}},
         }}
     ]
     delivery_result = await db.delivery_reports.aggregate(delivery_pipeline).to_list(1)

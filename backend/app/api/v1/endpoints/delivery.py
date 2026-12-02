@@ -42,6 +42,7 @@ class DeliveryReportResponse(BaseModel):
     shipment_public_id: Optional[str] = None
     delivered_quantity_kg: float = 0.0
     damaged_quantity_kg: float = 0.0
+    rejected_quantity_kg: float = 0.0
     missing_quantity_kg: float = 0.0
     received_by: str
     received_at: datetime
@@ -58,6 +59,12 @@ class DeliveryReportListResponse(BaseModel):
     page_size: int
 
 
+def _report_response(report):
+    if report.get("status") == "REJECTED" and "rejected_quantity_kg" not in report:
+        report = {**report, "rejected_quantity_kg": report.get("missing_quantity_kg", 0), "missing_quantity_kg": 0}
+    return to_response(DeliveryReportResponse, report)
+
+
 @router.get("/reports", response_model=DeliveryReportListResponse)
 async def list_delivery_reports(
     page: int = Query(1, ge=1),
@@ -72,7 +79,7 @@ async def list_delivery_reports(
         query["status"] = status.value if hasattr(status, "value") else str(status)
     
     total = await db.delivery_reports.count_documents(query)
-    reports = await db.delivery_reports.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    reports = await db.delivery_reports.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     
     items = []
     for r in reports:
@@ -81,7 +88,7 @@ async def list_delivery_reports(
             sh = await db.shipments.find_one({"_id": ObjectId(doc["shipment_id"])}, {"shipment_id": 1})
             if sh:
                 doc["shipment_public_id"] = sh.get("shipment_id")
-        items.append(to_response(DeliveryReportResponse, doc))
+        items.append(_report_response(doc))
         
     return DeliveryReportListResponse(items=items, total=total, page=page, page_size=page_size)
 
@@ -99,7 +106,7 @@ async def get_delivery_report_by_id(
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
     report["shipment_public_id"] = shipment.get("shipment_id")
-    return to_response(DeliveryReportResponse, report)
+    return _report_response(report)
 
 
 @router.get("/shipments/{shipment_id}/delivery-report", response_model=DeliveryReportResponse)
@@ -117,7 +124,7 @@ async def get_delivery_report(
         raise NotFoundError("Delivery Report for shipment", shipment_id)
     
     report["shipment_public_id"] = shipment.get("shipment_id")
-    return to_response(DeliveryReportResponse, report)
+    return _report_response(report)
 
 
 async def _record_delivery(db, shipment, current_user, status, report_values):
@@ -130,9 +137,12 @@ async def _record_delivery(db, shipment, current_user, status, report_values):
         "delivered_quantity_kg": report_values.get("delivered_quantity_kg", 0.0),
         "damaged_quantity_kg": report_values.get("damaged_quantity_kg", 0.0),
         "missing_quantity_kg": report_values.get("missing_quantity_kg", 0.0),
+        "rejected_quantity_kg": report_values.get("rejected_quantity_kg", 0.0),
         "received_by": report_values["received_by"], "received_at": now,
         "status": status, "created_at": now, "updated_at": now,
     }
+    if not report_values["received_by"].strip():
+        raise ValidationError("Receiver name is required")
     if "reason" in report_values:
         report["reason"] = report_values["reason"]
     digest = hashlib.sha256(canonical_json(report).encode("utf-8")).hexdigest()
@@ -143,10 +153,10 @@ async def _record_delivery(db, shipment, current_user, status, report_values):
         await finalize_shipment(
             db, shipment, outcome, current_user["sub"], current_user["role"],
             report["delivered_quantity_kg"], report["damaged_quantity_kg"],
-            report["missing_quantity_kg"], digest, session,
+            report["missing_quantity_kg"], digest, session, rejected_qty=report["rejected_quantity_kg"],
         )
     await run_in_txn(_transaction)
-    return to_response(DeliveryReportResponse, report)
+    return _report_response(report)
 
 
 @router.post("/shipments/{shipment_id}/confirm-delivery", response_model=DeliveryReportResponse)
@@ -182,5 +192,5 @@ async def reject_delivery(shipment_id: str, data: RejectDeliveryRequest,
         raise ValidationError("Shipment must be OUT_FOR_DELIVERY")
     if not data.reason.strip() or not data.received_by.strip():
         raise ValidationError("Reason and received_by are required")
-    values = data.model_dump() | {"missing_quantity_kg": shipment.get("loaded_weight_kg") or 0.0}
+    values = data.model_dump() | {"rejected_quantity_kg": shipment["loaded_weight_kg"]}
     return await _record_delivery(db, shipment, current_user, "REJECTED", values)

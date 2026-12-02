@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -16,20 +17,18 @@ import { EmptyState } from '../../components/common/EmptyState'
 export default function FleetListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
 
-  const { data: vehicles, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['fleet-vehicles'],
-    queryFn: () => fleetApi.listVehicles().then(res => res.data),
+  const { data: vehicles, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['fleet-vehicles', page, search],
+    queryFn: () => fleetApi.listVehicles({ page, page_size: 20, q: search }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const vehicleList = Array.isArray(vehicles) ? vehicles : vehicles?.items || []
-  const filtered = vehicleList.filter(v =>
-    v.registration_number?.toLowerCase().includes(search.toLowerCase()) ||
-    v.category?.toLowerCase().includes(search.toLowerCase()) ||
-    v.vehicle_type?.toLowerCase().includes(search.toLowerCase())
-  )
+  const filtered = vehicleList
+
 
   const canCreate = isRoleAllowed(user?.role, [ROLES.ADMIN]) || isRoleAllowed(user?.role, [ROLES.TRANSPORTER])
 
@@ -75,7 +74,7 @@ export default function FleetListPage() {
             type="text"
             placeholder="Search registration number, category, type..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-10 glass-control border-[#E1DDD0] text-sm text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
@@ -86,7 +85,8 @@ export default function FleetListPage() {
       </div>
 
       {/* Vehicles Grid */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={vehicleList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Reading fleet telematics...</span>

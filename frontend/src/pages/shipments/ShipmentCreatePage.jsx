@@ -1,3 +1,4 @@
+import CarrierProfileGuard from '../../components/common/CarrierProfileGuard'
 import { useQueryClient } from '@tanstack/react-query'
 import { useState, useEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
@@ -10,6 +11,10 @@ import { formatWeight, formatApiErrorMessage } from '../../utils'
 import PageHeader from '../../components/common/PageHeader'
 
 export default function ShipmentCreatePage() {
+  return <CarrierProfileGuard approved><ShipmentForm /></CarrierProfileGuard>
+}
+
+function ShipmentForm() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const location = useLocation()
@@ -23,30 +28,32 @@ export default function ShipmentCreatePage() {
   const initialBookingId = location.state?.bookingId || ''
 
   // Query confirmed freight bookings for this transporter
-  const { data: bookingsData, isLoading: bookingsLoading } = useQuery({
+  const bookingsDataQuery = useQuery({
     queryKey: ['confirmed-freight-bookings'],
     queryFn: () => freightBookingsApi.list({ status: 'CONFIRMED' }).then(res => res.data),
   })
+  const bookingsData = bookingsDataQuery.data
 
   // Query fleet vehicles
-  const { data: vehiclesData, isLoading: vehiclesLoading } = useQuery({
+  const vehiclesDataQuery = useQuery({
     queryKey: ['fleet-vehicles-available'],
     queryFn: () => fleetApi.listVehicles().then(res => res.data),
   })
+  const vehiclesData = vehiclesDataQuery.data
 
   // Query drivers
-  const { data: driversData, isLoading: driversLoading } = useQuery({
+  const driversDataQuery = useQuery({
     queryKey: ['drivers-available'],
     queryFn: () => driversApi.list().then(res => res.data),
   })
+  const driversData = driversDataQuery.data
 
   const bookings = Array.isArray(bookingsData) ? bookingsData : bookingsData?.items || []
   const vehicles = Array.isArray(vehiclesData) ? vehiclesData : vehiclesData?.items || []
   const drivers = Array.isArray(driversData) ? driversData : driversData?.items || []
 
   // Available filters
-  const availableVehicles = vehicles.filter(v => v.status === 'AVAILABLE')
-  const availableDrivers = drivers.filter(d => d.status === 'AVAILABLE')
+  const availableDrivers = drivers.filter(d => d.status === 'AVAILABLE' && d.user_id)
 
   const [form, setForm] = useState({
     booking_id: '',
@@ -56,6 +63,16 @@ export default function ShipmentCreatePage() {
   })
 
   const [selectedBookingDetails, setSelectedBookingDetails] = useState(null)
+
+  const availableVehicles = vehicles.filter(v => {
+    const booking = selectedBookingDetails
+    if (!booking || v.status !== 'AVAILABLE' || v.category !== booking.preferred_vehicle_category ||
+        v.max_payload_kg < booking.cargo_quantity_kg) return false
+    return !booking.refrigeration_required || (v.refrigeration_available &&
+      v.temperature_min != null && v.temperature_max != null &&
+      booking.temperature_min != null && booking.temperature_max != null &&
+      v.temperature_min <= booking.temperature_min && v.temperature_max >= booking.temperature_max)
+  })
 
   const handleBookingSelect = (bId) => {
     if (!bId) {
@@ -69,6 +86,7 @@ export default function ShipmentCreatePage() {
       setForm(prev => ({
         ...prev,
         booking_id: canonicalBookingId,
+        vehicle_id: '',
         accepted_quotation_id: b.accepted_quotation_id || '',
       }))
       setSelectedBookingDetails(b)
@@ -104,7 +122,7 @@ export default function ShipmentCreatePage() {
       return
     }
 
-    if (!form.vehicle_id) {
+    if (!availableVehicles.some(v => v.id === form.vehicle_id)) {
       setError('Please select an available haulage vehicle.')
       return
     }
@@ -156,6 +174,11 @@ export default function ShipmentCreatePage() {
       </div>
     )
   }
+
+  const prerequisites = [bookingsDataQuery, vehiclesDataQuery, driversDataQuery]
+  const failed = prerequisites.find(query => query.isError)
+  if (failed) return <p role="alert">Unable to load registration options. <button onClick={() => failed.refetch()}>Retry</button></p>
+  if (prerequisites.some(query => query.isLoading)) return <p>Loading options…</p>
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -234,13 +257,14 @@ export default function ShipmentCreatePage() {
                 onChange={handleChange}
                 className="w-full glass-control border border-stone-200 rounded-lg px-4 py-2.5 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#244634]/20 focus:border-[#244634] font-mono transition-colors"
               >
-                <option value="">Select available vehicle...</option>
-                {vehicles.map(v => (
+                <option value="">Select compatible vehicle...</option>
+                {availableVehicles.map(v => (
                   <option key={v.id || v._id} value={v.id || v._id} disabled={v.status !== 'AVAILABLE'}>
-                    {v.license_plate} ({v.vehicle_category}) — {v.status}
+                    {v.registration_number} ({v.category}) — {v.max_payload_kg} kg
                   </option>
                 ))}
               </select>
+              {selectedBookingDetails && <p>Available vehicles must match {selectedBookingDetails.preferred_vehicle_category} and carry at least {formatWeight(selectedBookingDetails.cargo_quantity_kg)}{selectedBookingDetails.refrigeration_required && ` from ${selectedBookingDetails.temperature_min}°C to ${selectedBookingDetails.temperature_max}°C`}.</p>}
             </div>
 
             <div className="space-y-2">
@@ -255,7 +279,7 @@ export default function ShipmentCreatePage() {
                 className="w-full glass-control border border-stone-200 rounded-lg px-4 py-2.5 text-stone-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#244634]/20 focus:border-[#244634] font-mono transition-colors"
               >
                 <option value="">Select available driver...</option>
-                {drivers.map(d => (
+                {availableDrivers.map(d => (
                   <option key={d.id || d._id} value={d.id || d._id} disabled={d.status !== 'AVAILABLE'}>
                     {d.full_name || d.name} — {d.status}
                   </option>

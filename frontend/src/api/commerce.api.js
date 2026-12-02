@@ -1,7 +1,8 @@
+import { listRecords } from './pagination'
 import apiClient from './client'
 
 export const ordersApi = {
-  list: (params) => apiClient.get('/purchase-orders', { params }),
+  list: (params) => listRecords('/purchase-orders', params),
   get: (id) => apiClient.get(`/purchase-orders/${id}`),
   create: (data) => apiClient.post('/purchase-orders', data),
   accept: (id) => apiClient.post(`/purchase-orders/${id}/accept`),
@@ -10,42 +11,44 @@ export const ordersApi = {
 }
 
 export const freightBookingsApi = {
-  list: (params) => apiClient.get('/freight-bookings', { params }),
+  cancel: id => apiClient.post(`/freight-bookings/${id}/cancel`),
+  list: (params) => listRecords('/freight-bookings', params),
   get: (id) => apiClient.get(`/freight-bookings/${id}`),
   create: (data) => apiClient.post('/freight-bookings', data),
   update: (id, data) => apiClient.patch(`/freight-bookings/${id}`, data),
 }
 
 export const freightQuotesApi = {
-  list: (params) => apiClient.get('/freight-quotes', { params }),
+  list: (params) => listRecords('/freight-quotes', params),
   get: (id) => apiClient.get(`/freight-quotes/${id}`),
   create: (data) => apiClient.post('/freight-quotes', data),
   accept: (id) => apiClient.post(`/freight-quotes/${id}/accept`),
 }
 
 export const transportersApi = {
-  list: (params) => apiClient.get('/transporters', { params }),
+  list: (params) => listRecords('/transporters', params),
   get: (id) => apiClient.get(`/transporters/${id}`),
   create: (data) => apiClient.post('/transporters', data),
   approve: (id) => apiClient.post(`/transporters/${id}/approve`),
 }
 
 export const fleetApi = {
-  listVehicles: (params) => apiClient.get('/vehicles', { params }),
+  listVehicles: (params) => listRecords('/vehicles', params),
   getVehicle: (id) => apiClient.get(`/vehicles/${id}`),
   createVehicle: (data) => apiClient.post('/vehicles', data),
   updateVehicle: (id, data) => apiClient.patch(`/vehicles/${id}`, data),
 }
 
 export const driversApi = {
-  list: (params) => apiClient.get('/drivers', { params }),
+  linkUser: (id, userId) => apiClient.post(`/drivers/${id}/link-user`, { user_id: userId }),
+  list: (params) => listRecords('/drivers', params),
   get: (id) => apiClient.get(`/drivers/${id}`),
   create: (data) => apiClient.post('/drivers', data),
   update: (id, data) => apiClient.patch(`/drivers/${id}`, data),
 }
 
 export const shipmentsApi = {
-  list: (params) => apiClient.get('/shipments', { params }),
+  list: (params) => listRecords('/shipments', params),
   get: (id) => apiClient.get(`/shipments/${id}`),
   create: (data) => apiClient.post('/shipments', data),
   timeline: (id) => apiClient.get(`/shipments/${id}/timeline`),
@@ -62,7 +65,7 @@ export const shipmentsApi = {
 }
 
 export const checkpointsApi = {
-  list: (params) => apiClient.get('/checkpoints', { params }),
+  list: (params) => listRecords('/checkpoints', params),
   get: (id) => apiClient.get(`/checkpoints/${id}`),
   create: (data) => apiClient.post('/checkpoints', data),
 }

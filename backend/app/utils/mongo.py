@@ -65,3 +65,10 @@ async def resolve_doc(
 
     return doc
 
+
+
+def add_text_search(query: dict, term: str, *fields: str) -> None:
+    """Intersect a literal substring search with the existing ownership filters."""
+    from app.schemas.validators import escape_search
+    expression = {"$regex": escape_search(term), "$options": "i"}
+    query.setdefault("$and", []).append({"$or": [{field: expression} for field in fields]})

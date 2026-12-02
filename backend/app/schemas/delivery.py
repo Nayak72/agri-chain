@@ -8,6 +8,7 @@ class DeliveryReportBase(BaseModel):
     shipment_id: str
     delivered_quantity_kg: float = Field(..., ge=0)
     damaged_quantity_kg: float = Field(0, ge=0)
+    rejected_quantity_kg: float = Field(0, ge=0)
     missing_quantity_kg: float = Field(0, ge=0)
     received_by: str
     received_at: datetime

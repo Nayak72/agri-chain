@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { useState } from 'react'
@@ -16,6 +17,7 @@ import { EmptyState } from '../../components/common/EmptyState'
 export default function TransportersListPage() {
   const queryClient = useQueryClient()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [showRegisterModal, setShowRegisterModal] = useState(false)
   const [actionMsg, setActionMsg] = useState('')
@@ -37,18 +39,15 @@ export default function TransportersListPage() {
     ifsc_code: '',
   })
 
-  const { data: transporters, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['transporters'],
-    queryFn: () => transportersApi.list().then(res => res.data),
+  const { data: transporters, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['transporters', page, search],
+    queryFn: () => transportersApi.list({ page, page_size: 20, q: search }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const transporterList = Array.isArray(transporters) ? transporters : transporters?.items || []
-  const filtered = transporterList.filter(t =>
-    t.company_name?.toLowerCase().includes(search.toLowerCase()) ||
-    t.city?.toLowerCase().includes(search.toLowerCase()) ||
-    t.contact_person?.toLowerCase().includes(search.toLowerCase())
-  )
+  const filtered = transporterList
+
 
   // Approve transporter mutation (Admin only)
   const approveMutation = useMutation({
@@ -150,7 +149,7 @@ export default function TransportersListPage() {
             type="text"
             placeholder="Search company, city, contact person..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-10 glass-control border-[#E1DDD0] text-sm text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
@@ -161,7 +160,8 @@ export default function TransportersListPage() {
       </div>
 
       {/* Transporters Grid */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={transporterList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Scanning transporter registry...</span>

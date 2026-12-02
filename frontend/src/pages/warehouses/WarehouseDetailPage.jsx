@@ -23,7 +23,7 @@ export default function WarehouseDetailPage() {
   })
 
   // Fetch inventory stored in this warehouse
-  const { data: inventoryData, isLoading: invLoading } = useQuery({
+  const { data: inventoryData, isLoading: invLoading, isError: invError, refetch: retryInv } = useQuery({
     queryKey: ['warehouse-inventory', id],
     queryFn: () => inventoryApi.list({ warehouse_id: id }).then(res => res.data),
     enabled: !!id,
@@ -189,7 +189,7 @@ export default function WarehouseDetailPage() {
           </span>
         </div>
 
-        {invLoading ? (
+        {invError ? <p role="alert">Unable to load inventory. <button onClick={() => retryInv()}>Retry</button></p> : invLoading ? (
           <div className="p-12 text-center text-[#526357] font-mono text-xs animate-pulse">
             Querying node inventory...
           </div>

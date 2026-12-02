@@ -10,7 +10,7 @@ from app.core.permissions import get_current_user
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import VehicleCategory, VehicleType, VehicleStatus, UserRole
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.schemas.validators import validate_temperature_range, normalize_identifier
 
 router = APIRouter()
@@ -70,10 +70,13 @@ async def create_vehicle(
         raise ForbiddenError("Only transporters or admins can register vehicles")
     
     trans_id = vehicle_data.transporter_id
-    if not trans_id and current_user["role"] == UserRole.TRANSPORTER:
+    if current_user["role"] == UserRole.TRANSPORTER:
         t_doc = await db.transporters.find_one({"user_id": current_user["sub"]})
-        if t_doc:
-            trans_id = str(t_doc["_id"])
+        if not t_doc:
+            raise ValidationError("Register your company in the Transporter Directory first")
+        if trans_id and trans_id != str(t_doc["_id"]):
+            raise ForbiddenError("Select your own transport company")
+        trans_id = str(t_doc["_id"])
     
     if not trans_id or not ObjectId.is_valid(trans_id):
         raise ValidationError("Invalid transporter ID")
@@ -90,7 +93,7 @@ async def create_vehicle(
     if existing:
         raise ConflictError(f"Vehicle with registration {clean_reg} is already registered")
     
-    validate_temperature_range(vehicle_data.temperature_min, vehicle_data.temperature_max)
+    validate_temperature_range(vehicle_data.temperature_min, vehicle_data.temperature_max, vehicle_data.refrigeration_available)
     
     vehicle_id = generate_vehicle_id()
     while await db.vehicles.find_one({"vehicle_id": vehicle_id}):
@@ -122,7 +125,8 @@ async def list_vehicles(
     category: Optional[VehicleCategory] = None,
     status: Optional[VehicleStatus] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     if current_user["role"] not in [UserRole.ADMIN, UserRole.TRANSPORTER]:
         raise ForbiddenError("Not authorized to view vehicles")
@@ -143,7 +147,10 @@ async def list_vehicles(
     if status:
         query["status"] = status.value if hasattr(status, "value") else str(status)
     
-    vehicles = await db.vehicles.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'registration_number', 'category', 'vehicle_type')
+
+    vehicles = await db.vehicles.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(VehicleResponse, v) for v in vehicles]
 
 
@@ -188,15 +195,23 @@ async def update_vehicle(
     
     temp_min = update_data.get("temperature_min", vehicle.get("temperature_min"))
     temp_max = update_data.get("temperature_max", vehicle.get("temperature_max"))
-    validate_temperature_range(temp_min, temp_max)
+    if any(update_data.get(key) is None for key in update_data if key not in ("temperature_min", "temperature_max")):
+        raise ValidationError("Vehicle specifications cannot be null")
+    validate_temperature_range(temp_min, temp_max, update_data.get("refrigeration_available", vehicle.get("refrigeration_available")))
+    if "max_payload_kg" in update_data:
+        update_data["available_capacity_kg"] = update_data["max_payload_kg"]
     
     update_data["updated_at"] = datetime.now(timezone.utc)
     
     # Crucial: to_mongo encodes datetime.date to datetime(UTC midnight)
-    await db.vehicles.update_one(
-        {"_id": vehicle["_id"]},
+    claim = await db.vehicles.update_one(
+        {"_id": vehicle["_id"], "current_assignment": None, "status": {"$ne": "ASSIGNED"}, **{
+            key: vehicle.get(key) for key in ("temperature_min", "temperature_max", "refrigeration_available")
+        }},
         {"$set": to_mongo(update_data)}
     )
     
+    if not claim.matched_count:
+        raise ConflictError("Assigned or concurrently changed vehicle specifications cannot be updated")
     updated = await db.vehicles.find_one({"_id": vehicle["_id"]})
     return to_response(VehicleResponse, updated)

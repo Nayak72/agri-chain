@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -16,21 +17,19 @@ import { EmptyState } from '../../components/common/EmptyState'
 export default function FreightBookingsListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [group, setGroup] = useState('ALL')
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
 
-  const { data: bookings, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['freight-bookings'],
-    queryFn: () => freightBookingsApi.list().then(res => res.data),
+  const { data: bookings, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['freight-bookings', page, search, group],
+    queryFn: () => freightBookingsApi.list({ page, page_size: 20, q: search, group: group === 'ALL' ? undefined : group }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const bookingList = Array.isArray(bookings) ? bookings : bookings?.items || []
-  const filtered = bookingList.filter(b =>
-    b.booking_id?.toLowerCase().includes(search.toLowerCase()) ||
-    b.pickup_city?.toLowerCase().includes(search.toLowerCase()) ||
-    b.destination_city?.toLowerCase().includes(search.toLowerCase()) ||
-    b.preferred_vehicle_category?.toLowerCase().includes(search.toLowerCase())
-  )
+  const filtered = bookingList
+
 
   const canCreate = isRoleAllowed(user?.role, [ROLES.ADMIN]) || isRoleAllowed(user?.role, [ROLES.BUYER]) || isRoleAllowed(user?.role, [ROLES.FARMER])
 
@@ -67,6 +66,10 @@ export default function FreightBookingsListPage() {
         }
       />
 
+      <nav aria-label="Booking status" className="flex gap-4">
+        {[['ALL', 'All bookings'], ['OPEN', 'Open bookings'], ['AWARDED', 'Awarded bookings'], ['COMPLETED', 'Completed bookings']].map(([value, label]) =>
+          <button key={value} aria-pressed={value === group} onClick={() => { setPage(1); setGroup(value) }}>{label}</button>)}
+      </nav>
       {/* Search */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
         <div className="relative flex-1 max-w-md">
@@ -75,17 +78,18 @@ export default function FreightBookingsListPage() {
             type="text"
             placeholder="Search booking ID, route, vehicle category..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-10 glass-control border-[#E1DDD0] text-sm text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
         <span className="text-xs font-mono text-[#526357] self-end sm:self-center">
-          {filtered.length} booking{filtered.length === 1 ? '' : 's'} active
+          {filtered.length} booking{filtered.length === 1 ? '' : 's'} on this page
         </span>
       </div>
 
       {/* Bookings Table */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={bookingList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Scanning freight booking requests...</span>

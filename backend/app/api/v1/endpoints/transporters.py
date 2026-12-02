@@ -12,7 +12,7 @@ from app.core.constants import UserRole, LedgerEventType
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.schemas.validators import normalize_email, normalize_identifier
 
 router = APIRouter()
@@ -136,7 +136,8 @@ async def list_transporters(
     approval_status: Optional[str] = None,
     is_active: Optional[bool] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     if current_user["role"] not in (UserRole.ADMIN, UserRole.TRANSPORTER):
         raise ForbiddenError("Not authorized to view transporter profiles")
@@ -149,7 +150,10 @@ async def list_transporters(
     if is_active is not None and current_user["role"] == UserRole.ADMIN:
         query["is_active"] = is_active
     
-    transporters = await db.transporters.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'company_name', 'city', 'contact_person')
+
+    transporters = await db.transporters.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(TransporterResponse, t) for t in transporters]
 
 

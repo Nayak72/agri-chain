@@ -1,3 +1,4 @@
+import CarrierProfileGuard from '../../components/common/CarrierProfileGuard'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { VEHICLE_CATEGORIES } from '../../constants/domain'
 import { useState } from 'react'
@@ -38,14 +39,14 @@ export default function FreightQuotesPage() {
   const [successMsg, setSuccessMsg] = useState('')
 
   // Query all quotes
-  const { data: quotesData, isLoading, refetch, isFetching } = useQuery({
+  const { data: quotesData, isError: quotesError, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['freight-quotes-all'],
     queryFn: () => freightQuotesApi.list().then(res => res.data),
     staleTime: 30_000,
   })
 
   // Query open bookings to select from
-  const { data: bookingsData } = useQuery({
+  const { data: bookingsData, isError: bookingsError, refetch: retryBookings } = useQuery({
     queryKey: ['freight-bookings'],
     queryFn: () => freightBookingsApi.list().then(res => res.data),
   })
@@ -53,6 +54,9 @@ export default function FreightQuotesPage() {
   const quotes = Array.isArray(quotesData) ? quotesData : quotesData?.items || []
   const bookings = Array.isArray(bookingsData) ? bookingsData : bookingsData?.items || []
 
+  const eligible = bookings.filter(b => ['REQUESTED', 'QUOTATION_PENDING', 'QUOTED'].includes(b.status) &&
+    !quotes.some(q => q.booking_id === b.id && ['ACCEPTED', 'SUBMITTED'].includes(q.status)))
+  const selectedBooking = eligible.find(b => b.booking_id === form.booking_id)
   const submitQuoteMutation = useMutation({
     mutationFn: (data) => freightQuotesApi.create(data),
     onSuccess: () => {
@@ -101,9 +105,10 @@ export default function FreightQuotesPage() {
       return
     }
 
+    if (!selectedBooking) return
     const payload = {
       booking_id: form.booking_id.trim(),
-      proposed_vehicle_category: form.proposed_vehicle_category,
+      proposed_vehicle_category: selectedBooking.preferred_vehicle_category,
       freight_base_charge_paise: basePaise,
       fuel_surcharge_paise: fuelPaise,
       planned_distance_km: distanceKm,
@@ -167,6 +172,8 @@ export default function FreightQuotesPage() {
               </div>
             )}
 
+            {bookingsError && <p role="alert">Unable to load freight bookings. <button onClick={() => retryBookings()}>Retry</button></p>}
+            <CarrierProfileGuard approved>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-1">
                 <label className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Booking ID *</label>
@@ -178,7 +185,7 @@ export default function FreightQuotesPage() {
                   className="glass-control border-[#E1DDD0] text-xs font-mono focus-visible:ring-[#244634]"
                 >
                   <option value="">Select dispatch booking...</option>
-                  {bookings.filter(b => ['REQUESTED', 'QUOTATION_PENDING', 'QUOTED'].includes(b.status)).map(b => (
+                  {eligible.map(b => (
                     <option key={b.booking_id || b.id} value={b.booking_id || b.id}>
                       {b.booking_id || b.id} — {b.pickup_city} to {b.destination_city}
                     </option>
@@ -190,7 +197,7 @@ export default function FreightQuotesPage() {
                 <label className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Vehicle Category *</label>
                 <Select
                   name="proposed_vehicle_category"
-                  value={form.proposed_vehicle_category}
+                  disabled value={selectedBooking?.preferred_vehicle_category || ''}
                   onChange={handleChange}
                   className="glass-control border-[#E1DDD0] text-xs font-mono focus-visible:ring-[#244634]"
                 >
@@ -260,12 +267,13 @@ export default function FreightQuotesPage() {
               <Button
                 type="submit"
                 variant="primary"
-                disabled={submitQuoteMutation.isPending}
+                disabled={quotesError || isLoading || bookingsError || !selectedBooking || submitQuoteMutation.isPending}
                 className="w-full bg-[#244634] hover:bg-[#1A3326] text-white shadow-sm mt-3"
               >
                 {submitQuoteMutation.isPending ? 'Publishing Quotation...' : 'Transmit Quotation Bid'}
               </Button>
             </form>
+            </CarrierProfileGuard>
           </CardContent>
         </Card>}
 
@@ -279,7 +287,7 @@ export default function FreightQuotesPage() {
             <p className="text-xs text-[#526357] mt-0.5">Live bids submitted across active logistics bookings</p>
           </div>
 
-          {isLoading ? (
+          {quotesError ? <p role="alert">Unable to load quotes. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
             <div className="p-16 text-center text-[#526357] font-mono text-xs animate-pulse">
               Querying quotation exchange...
             </div>

@@ -1,3 +1,4 @@
+import { listRecords } from './pagination'
 import apiClient from './client'
 
 export const sensorsApi = {
@@ -16,7 +17,7 @@ export const sensorsApi = {
 }
 
 export const deliveryApi = {
-  reports: (params) => apiClient.get('/delivery/reports', { params }),
+  reports: (params) => listRecords('/delivery/reports', params),
   getReport: (shipmentId) =>
     apiClient.get(`/delivery/shipments/${shipmentId}/delivery-report`),
   getReportById: (reportId) =>
@@ -28,7 +29,7 @@ export const deliveryApi = {
 }
 
 export const ledgerApi = {
-  blocks: (params) => apiClient.get('/ledger/blocks', { params }),
+  blocks: (params) => listRecords('/ledger/blocks', params),
   verify: () => apiClient.get('/ledger/verify'),
   entityHistory: (entityType, entityId) => apiClient.get(`/ledger/entities/${entityType}/${entityId}`),
 }

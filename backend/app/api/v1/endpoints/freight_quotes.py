@@ -123,7 +123,7 @@ async def create_freight_quotation(
     
     async def _transaction(session):
         claim = await db.freight_bookings.update_one(
-            {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED"]}},
+            {"_id": booking["_id"], "updated_at": booking.get("updated_at"), "status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED"]}},
             {"$set": {"status": "QUOTED", "updated_at": now}}, session=session)
         if not claim.matched_count:
             raise ConflictError("Booking is no longer accepting quotations")
@@ -183,7 +183,7 @@ async def list_freight_quotations(
     if status:
         query["status"] = status
     
-    quotations = await db.freight_quotations.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    quotations = await db.freight_quotations.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(FreightQuotationResponse, q) for q in quotations]
 
 

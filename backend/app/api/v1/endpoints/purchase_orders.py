@@ -14,7 +14,7 @@ from app.core.constants import PurchaseOrderStatus, ProduceType, UserRole, Ledge
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.core.access import get_warehouses_for_user
 from app.services.inventory_service import reserve_stock, release_stock
 
@@ -152,7 +152,8 @@ async def list_purchase_orders(
     page_size: int = Query(20, ge=1),
     status: Optional[PurchaseOrderStatus] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     conditions = []
     if current_user["role"] == UserRole.BUYER:
@@ -171,7 +172,10 @@ async def list_purchase_orders(
         conditions.append({"status": s_val})
     
     query = {"$and": conditions} if conditions else {}
-    orders = await db.purchase_orders.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'order_id', 'produce_type')
+
+    orders = await db.purchase_orders.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(PurchaseOrderResponse, o) for o in orders]
 
 
@@ -323,7 +327,6 @@ async def cancel_purchase_order(
         raise ValidationError(f"Order cannot be cancelled from status {order['status']}")
     
     now = datetime.now(timezone.utc)
-    qty = order.get("accepted_quantity_kg") or order["requested_quantity_kg"]
     batch_id = order.get("batch_id")
 
     async def _transaction(session):
@@ -348,7 +351,26 @@ async def cancel_purchase_order(
         )
         if claim.matched_count == 0:
             raise ConflictError("Order was already processed")
-        if order["status"] == PurchaseOrderStatus.ACCEPTED.value:
+        booking_filter = {"purchase_order_id": str(order["_id"]), "status": {"$nin": ["CANCELLED", "COMPLETED"]}}
+        bookings = await db.freight_bookings.find(booking_filter, {"_id": 1}, session=session).to_list(None)
+        await db.freight_bookings.update_many(booking_filter, {"$set": {"status": "CANCELLED", "updated_at": now}}, session=session)
+        if bookings:
+            await db.freight_quotations.update_many(
+                {"booking_id": {"$in": [str(b["_id"]) for b in bookings]}, "status": {"$in": ["SUBMITTED", "ACCEPTED"]}},
+                {"$set": {"status": "REJECTED", "updated_at": now}}, session=session,
+            )
+        reserved = await db.purchase_orders.find_one({"_id": order["_id"]}, session=session)
+        qty = reserved.get("accepted_quantity_kg")
+        if qty is None:
+            qty = reserved["requested_quantity_kg"]
+        # Older graded receipts reduced reservations by damage only.
+        receipt = await db.shipments.find_one({
+            "purchase_order_id": str(order["_id"]), "status": "CANCELLED",
+            "return_received_at": {"$ne": None},
+        }, sort=[("return_received_at", -1)], session=session)
+        if receipt:
+            qty = min(qty, receipt.get("returned_usable_quantity_kg", receipt.get("returned_quantity_kg", 0)))
+        if order["status"] == PurchaseOrderStatus.ACCEPTED.value and qty > 0:
             inventory_id = order.get("inventory_id")
             if not inventory_id:
                 raise ConflictError("Accepted order has no inventory allocation")
@@ -366,7 +388,7 @@ async def cancel_purchase_order(
 
         await append_ledger_block(
             db,
-            event_type=LedgerEventType.PURCHASE_ORDER_REJECTED,
+            event_type=LedgerEventType.PURCHASE_ORDER_CANCELLED,
             entity_type="PURCHASE_ORDER",
             entity_id=str(order["_id"]),
             actor_id=current_user["sub"],

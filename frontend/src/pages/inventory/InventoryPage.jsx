@@ -12,10 +12,10 @@ export default function InventoryPage() {
   const [tab, setTab] = useState('stock')
   const [error, setError] = useState('')
   const [form, setForm] = useState({ warehouse_id: '', batch_id: '', received_weight_kg: '', accepted_weight_kg: '', damaged_weight_kg: '0', rejected_weight_kg: '0', inspection_result: 'PASSED', packaging_condition: 'GOOD', storage_location: '', cold_storage: false })
-  const { data: stock = [] } = useQuery({ queryKey: ['inventory'], queryFn: () => inventoryApi.list().then(r => r.data) })
-  const { data: receipts = [] } = useQuery({ queryKey: ['receipts'], queryFn: () => inventoryApi.receipts().then(r => r.data), enabled: tab === 'receipts' })
-  const { data: warehouses = [] } = useQuery({ queryKey: ['warehouses'], queryFn: () => warehousesApi.list().then(r => r.data), enabled: canReceive })
-  const { data: batches = [] } = useQuery({ queryKey: ['batches'], queryFn: () => batchesApi.list().then(r => r.data), enabled: canReceive })
+  const { data: stock = [], isError: stockError, isLoading: stockLoading, refetch: retryStock } = useQuery({ queryKey: ['inventory'], queryFn: () => inventoryApi.list().then(r => r.data) })
+  const { data: receipts = [], isError: receiptsError, isLoading: receiptsLoading, refetch: retryReceipts } = useQuery({ queryKey: ['receipts'], queryFn: () => inventoryApi.receipts().then(r => r.data), enabled: tab === 'receipts' })
+  const { data: warehouses = [], isError: warehousesError, isLoading: warehousesLoading, refetch: retryWarehouses } = useQuery({ queryKey: ['warehouses'], queryFn: () => warehousesApi.list().then(r => r.data), enabled: canReceive })
+  const { data: batches = [], isError: batchesError, isLoading: batchesLoading, refetch: retryBatches } = useQuery({ queryKey: ['batches'], queryFn: () => batchesApi.list().then(r => r.data), enabled: canReceive })
   const mutation = useMutation({
     mutationFn: () => inventoryApi.createReceipt(form.warehouse_id, {
       ...form,
@@ -25,7 +25,22 @@ export default function InventoryPage() {
     onSuccess: () => { setError(''); client.invalidateQueries({ queryKey: ['inventory'] }); client.invalidateQueries({ queryKey: ['receipts'] }); client.invalidateQueries({ queryKey: ['batches'] }); setTab('stock') },
     onError: e => setError(getApiError(e, 'Receipt failed').message),
   })
-  const update = e => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }))
+  const update = e => {
+    const { name, value } = e.target
+    setForm(prev => {
+      const next = { ...prev, [name]: value }
+      if (name === 'batch_id') next.received_weight_kg = String(batches.find(b => b.id === value)?.initial_quantity_kg ?? '')
+      if (next.inspection_result === 'FAILED') next.accepted_weight_kg = '0'
+      return next
+    })
+  }
+  const sources = tab === 'stock' ? [[stockError, stockLoading, retryStock, 'inventory']] : [
+    [receiptsError, receiptsLoading, retryReceipts, 'receipts'],
+    [warehousesError, warehousesLoading, retryWarehouses, 'warehouses'],
+    [batchesError, batchesLoading, retryBatches, 'batches'],
+  ]
+  const failed = sources.find(([error]) => error)
+  const loading = sources.some(([, pending]) => pending)
   const total = Number(form.accepted_weight_kg) + Number(form.damaged_weight_kg) + Number(form.rejected_weight_kg)
   return <div className="space-y-6 p-6">
     <PageHeader title="Inventory" description="Accepted stock, available stock, cold storage classification and warehouse receipts" />
@@ -43,7 +58,10 @@ export default function InventoryPage() {
         Warehouse Receipts
       </button>
     </div>
-    {tab === 'stock' && (
+    {failed && <p role="alert">Unable to load {failed[3]}. <button onClick={() => failed[2]()}>Retry</button></p>}
+    {loading && <p>Loading records…</p>}
+    {!failed && !loading && tab === 'stock' && stock.length === 0 && <p>No inventory records yet.</p>}
+    {!failed && !loading && tab === 'stock' && (
       <div className="overflow-x-auto rounded-xl border border-stone-200 glass-panel-strong shadow-xs">
         <table className="glass-data w-full text-left text-xs font-mono">
           <thead>
@@ -82,6 +100,6 @@ export default function InventoryPage() {
         </table>
       </div>
     )}
-    {tab === 'receipts' && <div className="space-y-5">{canReceive && <form onSubmit={e => { e.preventDefault(); if (Math.abs(Number(form.received_weight_kg) - total) > 0.000001) { setError('Received weight must equal accepted + damaged + rejected'); return } mutation.mutate() }} className="rounded-xl border glass-panel p-5 space-y-3"><h2 className="font-semibold">Record warehouse receipt</h2><select className="glass-control border rounded-xl p-2" required name="warehouse_id" value={form.warehouse_id} onChange={update}><option value="">Choose warehouse</option>{warehouses.map(w => <option value={w.id} key={w.id}>{w.name}</option>)}</select><select className="glass-control border rounded-xl p-2" required name="batch_id" value={form.batch_id} onChange={update}><option value="">Choose batch</option>{batches.filter(b => ['CREATED', 'HARVESTED'].includes(b.status)).map(b => <option value={b.id} key={b.id}>{b.batch_id}</option>)}</select>{[['received_weight_kg', 'Received kg'], ['accepted_weight_kg', 'Accepted kg'], ['damaged_weight_kg', 'Damaged kg'], ['rejected_weight_kg', 'Rejected kg']].map(([key, label]) => <label className="block" key={key}>{label}<input className="ml-2 border glass-control rounded-xl p-2" type="number" step="0.001" min="0" required name={key} value={form[key]} onChange={update} /></label>)}<select className="glass-control border rounded-xl p-2" name="inspection_result" value={form.inspection_result} onChange={update}><option value="PASSED">Passed</option><option value="FAILED">Failed</option></select><input className="border glass-control rounded-xl p-2" name="packaging_condition" value={form.packaging_condition} onChange={update} placeholder="Packaging condition" /><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.cold_storage} onChange={e => setForm(prev => ({ ...prev, cold_storage: e.target.checked }))} /> Store accepted goods in cold storage</label><input className="border glass-control rounded-xl p-2" name="storage_location" value={form.storage_location} onChange={update} placeholder="Storage location" required />{error && <p role="alert" className="text-red-700">{error}</p>}<button className="glass-button rounded-xl bg-forest px-4 py-2 text-white disabled:opacity-50" disabled={mutation.isPending}>Save receipt</button></form>}<div className="rounded-xl border glass-panel p-4">{receipts.map(r => <div key={r.id} className="border-b py-2">{r.receipt_id} · {r.batch_id} · {formatWeight(r.accepted_weight_kg)} accepted · {r.inspection_result}</div>)}</div></div>}
+    {!failed && !loading && tab === 'receipts' && <div className="space-y-5">{canReceive && <form onSubmit={e => { e.preventDefault(); if (Math.abs(Number(form.received_weight_kg) - total) > 0.000001) { setError('Received weight must equal accepted + damaged + rejected'); return } mutation.mutate() }} className="rounded-xl border glass-panel p-5 space-y-3"><h2 className="font-semibold">Record warehouse receipt</h2><select className="glass-control border rounded-xl p-2" required name="warehouse_id" value={form.warehouse_id} onChange={update}><option value="">Choose warehouse</option>{warehouses.map(w => <option value={w.id} key={w.id}>{w.name}</option>)}</select><select className="glass-control border rounded-xl p-2" required name="batch_id" value={form.batch_id} onChange={update}><option value="">Choose batch</option>{batches.filter(b => ['CREATED', 'HARVESTED'].includes(b.status)).map(b => <option value={b.id} key={b.id}>{b.batch_id}</option>)}</select>{[['received_weight_kg', 'Received kg'], ['accepted_weight_kg', 'Accepted kg'], ['damaged_weight_kg', 'Damaged kg'], ['rejected_weight_kg', 'Rejected kg']].map(([key, label]) => <label className="block" key={key}>{label}<input className="ml-2 border glass-control rounded-xl p-2" type="number" step="0.001" min="0" required readOnly={key === 'received_weight_kg' || (key === 'accepted_weight_kg' && form.inspection_result === 'FAILED')} name={key} value={form[key]} onChange={update} /></label>)}<select className="glass-control border rounded-xl p-2" name="inspection_result" value={form.inspection_result} onChange={update}><option value="PASSED">Passed</option><option value="FAILED">Failed</option></select><input className="border glass-control rounded-xl p-2" name="packaging_condition" value={form.packaging_condition} onChange={update} placeholder="Packaging condition" /><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.cold_storage} onChange={e => setForm(prev => ({ ...prev, cold_storage: e.target.checked }))} /> Store accepted goods in cold storage</label><input className="border glass-control rounded-xl p-2" name="storage_location" value={form.storage_location} onChange={update} placeholder="Storage location" required />{error && <p role="alert" className="text-red-700">{error}</p>}<button className="glass-button rounded-xl bg-forest px-4 py-2 text-white disabled:opacity-50" disabled={mutation.isPending}>Save receipt</button></form>}<div className="rounded-xl border glass-panel p-4">{receipts.map(r => <div key={r.id} className="border-b py-2">{r.receipt_id} · {r.batch_id} · {formatWeight(r.accepted_weight_kg)} accepted · {r.inspection_result}</div>)}</div></div>}
   </div>
 }

@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -13,23 +14,19 @@ import EmptyState from '../../components/common/EmptyState'
 export default function ShipmentsListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
 
-  const { data: shipmentsData, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['shipments-list'],
-    queryFn: () => shipmentsApi.list().then(res => res.data),
+  const { data: shipmentsData, isError, isLoading, isFetching, refetch } = useQuery({
+    queryKey: ['shipments-list', page, search, statusFilter],
+    queryFn: () => shipmentsApi.list({ page, page_size: 20, q: search, status: statusFilter === 'ALL' ? undefined : statusFilter }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const shipments = Array.isArray(shipmentsData) ? shipmentsData : shipmentsData?.items || []
-  const filtered = shipments.filter(s => {
-    const matchesSearch = s.shipment_id?.toLowerCase().includes(search.toLowerCase()) ||
-      s.pickup_city?.toLowerCase().includes(search.toLowerCase()) ||
-      s.destination_city?.toLowerCase().includes(search.toLowerCase())
-    const matchesStatus = statusFilter === 'ALL' || s.status === statusFilter
-    return matchesSearch && matchesStatus
-  })
+  const filtered = shipments
+
 
   const canCreate = isRoleAllowed(user?.role, [ROLES.TRANSPORTER])
 
@@ -79,16 +76,16 @@ export default function ShipmentsListPage() {
             type="text"
             placeholder="Search shipment ID, origin, destination..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="w-full glass-control border border-stone-200 rounded-lg px-4 py-2 pl-10 text-sm text-stone-800 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#244634]/20 focus:border-[#244634] font-mono transition-colors"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {['ALL', 'DRIVER_ASSIGNED', 'LOADED', 'DISPATCHED', 'IN_TRANSIT', 'DELIVERED'].map(st => (
+          {['ALL', 'DRIVER_ASSIGNED', 'LOADED', 'DISPATCHED', 'IN_TRANSIT', 'ARRIVED_AT_DESTINATION', 'OUT_FOR_DELIVERY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'DELIVERY_REJECTED', 'CANCELLED'].map(st => (
             <button
               key={st}
-              onClick={() => setStatusFilter(st)}
+              onClick={() => { setPage(1); setStatusFilter(st) }}
               className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all ${
                 statusFilter === st
                   ? 'bg-[#244634] text-white font-semibold shadow-xs'
@@ -102,7 +99,8 @@ export default function ShipmentsListPage() {
       </div>
 
       {/* Shipments Table Container */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={shipments.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="glass-panel rounded-xl border border-stone-200 shadow-sm p-16 flex flex-col items-center justify-center space-y-3">
           <div className="w-8 h-8 border-3 border-stone-200 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-stone-500 font-mono text-xs tracking-wide">Scanning live shipments network...</span>

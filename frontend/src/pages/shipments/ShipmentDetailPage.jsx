@@ -43,7 +43,7 @@ export default function ShipmentDetailPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { user, can } = useAuth()
+  const { user } = useAuth()
   const userRole = normalizeRole(user?.role)
 
   const [actionError, setActionError] = useState('')
@@ -52,7 +52,7 @@ export default function ShipmentDetailPage() {
   const [actualPackageCount, setActualPackageCount] = useState('100')
   const [returnCondition, setReturnCondition] = useState('')
   const [returnInspected, setReturnInspected] = useState(false)
-  const [returnMode, setReturnMode] = useState('full')
+  const [requestedReturnMode, setReturnMode] = useState('full')
   const [partialUsable, setPartialUsable] = useState('')
   const [partialDamaged, setPartialDamaged] = useState('0')
   const [partialRejected, setPartialRejected] = useState('0')
@@ -72,14 +72,14 @@ export default function ShipmentDetailPage() {
   })
 
   const sId = shipment?.id || shipment?._id || id
-  const { data: booking } = useQuery({
+  const { data: booking, isError: bookingError } = useQuery({
     queryKey: ['shipment-booking', shipment?.booking_id],
     queryFn: () => freightBookingsApi.get(shipment.booking_id).then(r => r.data),
     enabled: !!shipment?.booking_id && [ROLES.ADMIN, ROLES.TRANSPORTER, ROLES.BUYER, ROLES.FARMER].includes(userRole),
   })
 
   // Checkpoints query
-  const { data: checkpointsData, isLoading: checkpointsLoading } = useQuery({
+  const { data: checkpointsData, isLoading: checkpointsLoading, isError: checkpointsError, refetch: retryCheckpoints } = useQuery({
     queryKey: ['shipment-checkpoints', sId],
     queryFn: () => checkpointsApi.list({ shipment_id: sId }).then(res => res.data),
     enabled: !!sId,
@@ -90,7 +90,7 @@ export default function ShipmentDetailPage() {
   const dispatchMutation = useMutation({
     mutationFn: () => shipmentsApi.dispatch(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: (err) => {
@@ -102,7 +102,7 @@ export default function ShipmentDetailPage() {
   const startTransitMutation = useMutation({
     mutationFn: () => shipmentsApi.startTransit(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: (err) => {
@@ -114,7 +114,7 @@ export default function ShipmentDetailPage() {
   const arriveMutation = useMutation({
     mutationFn: () => shipmentsApi.arrive(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: (err) => {
@@ -126,7 +126,7 @@ export default function ShipmentDetailPage() {
   const outForDeliveryMutation = useMutation({
     mutationFn: () => shipmentsApi.outForDelivery(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: (err) => {
@@ -138,7 +138,7 @@ export default function ShipmentDetailPage() {
   const cancelMutation = useMutation({
     mutationFn: (reason) => shipmentsApi.cancel(id, reason),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: (err) => {
@@ -153,8 +153,7 @@ export default function ShipmentDetailPage() {
       inspected_usable: returnInspected,
     }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
-      queryClient.invalidateQueries({ queryKey: ['inventory'] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: err => setActionError(getApiError(err, 'Failed to record return.').message),
@@ -171,8 +170,7 @@ export default function ShipmentDetailPage() {
       inspected_usable: returnInspected,
     }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
-      queryClient.invalidateQueries({ queryKey: ['inventory'] })
+      queryClient.invalidateQueries()
       setActionError('')
     },
     onError: err => setActionError(getApiError(err, 'Failed to record partial return.').message),
@@ -182,7 +180,7 @@ export default function ShipmentDetailPage() {
   const loadMutation = useMutation({
     mutationFn: (data) => shipmentsApi.load(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['shipment', id] })
+      queryClient.invalidateQueries()
       setShowLoadModal(false)
       setActionError('')
     },
@@ -256,10 +254,19 @@ export default function ShipmentDetailPage() {
   }
 
   // Determine timeline progress
-  const currentStatusIndex = TIMELINE_STAGES.findIndex(s => s.key === shipment.status)
-  const activeIdx = currentStatusIndex !== -1 ? currentStatusIndex : 1
-
-  const isOperator = [ROLES.DRIVER, ROLES.TRANSPORTER, ROLES.ADMIN, ROLES.WAREHOUSE_MANAGER].includes(userRole)
+  const history = shipment.status_history || []
+  let stages = TIMELINE_STAGES
+  if (shipment.status === 'CANCELLED') {
+    stages = stages.filter(stage => history.some(entry => entry.status === stage.key))
+  } else if (['DELIVERY_REJECTED', 'PARTIALLY_DELIVERED'].includes(shipment.status)) {
+    stages = stages.slice(0, -1)
+  }
+  if (stages !== TIMELINE_STAGES) {
+    stages = [...stages, { key: shipment.status, label: formatStatus(shipment.status),
+      desc: shipment.cancellation_reason || 'Buyer inspection recorded' }]
+  }
+  const activeIdx = stages.findIndex(stage => stage.key === shipment.status)
+  const returnMode = shipment.status === 'CANCELLED' ? requestedReturnMode : 'partial'
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -269,7 +276,7 @@ export default function ShipmentDetailPage() {
           { label: shipment.shipment_id || sId }
         ]}
         title={shipment.shipment_id || sId}
-        description={booking ? `Corridor Route: ${booking.pickup_city} (${booking.pickup_state}) → ${booking.destination_city} (${booking.destination_state})` : "Loading route"}
+        description={booking ? `Corridor Route: ${booking.pickup_city} (${booking.pickup_state}) → ${booking.destination_city} (${booking.destination_state})` : bookingError ? "Unable to load route" : undefined}
         badge={<><StatusBadge status={shipment.status} />{shipment.is_delayed && <span className="ml-2 rounded bg-amber-100 px-2 py-1 text-amber-800">Delayed</span>}</> }
         actions={
           <div className="flex flex-wrap items-center gap-2.5">
@@ -283,7 +290,7 @@ export default function ShipmentDetailPage() {
             </button>
 
             {/* Loading Action */}
-            {[ROLES.ADMIN, ROLES.TRANSPORTER, ROLES.WAREHOUSE_MANAGER].includes(userRole) && ['DRIVER_ASSIGNED'].includes(shipment.status) && (
+            {shipment.allowed_actions?.load && (
               <button
                 onClick={() => {
                   setActualWeight(String(shipment.cargo_quantity_kg || 2000))
@@ -297,7 +304,7 @@ export default function ShipmentDetailPage() {
             )}
 
             {/* Dispatch Action */}
-            {[ROLES.ADMIN, ROLES.TRANSPORTER, ROLES.DRIVER].includes(userRole) && ['LOADED'].includes(shipment.status) && (
+            {shipment.allowed_actions?.dispatch && (
               <button
                 onClick={() => dispatchMutation.mutate()}
                 disabled={dispatchMutation.isPending}
@@ -308,7 +315,7 @@ export default function ShipmentDetailPage() {
             )}
 
             {/* Start Transit Action */}
-            {[ROLES.ADMIN, ROLES.TRANSPORTER, ROLES.DRIVER].includes(userRole) && ['DISPATCHED'].includes(shipment.status) && (
+            {shipment.allowed_actions?.start_transit && (
               <button
                 onClick={() => startTransitMutation.mutate()}
                 disabled={startTransitMutation.isPending}
@@ -319,7 +326,7 @@ export default function ShipmentDetailPage() {
             )}
 
             {/* Arrive at Destination Action */}
-            {[ROLES.ADMIN, ROLES.TRANSPORTER, ROLES.DRIVER].includes(userRole) && ['IN_TRANSIT'].includes(shipment.status) && (
+            {shipment.allowed_actions?.arrive && (
               <button
                 onClick={() => arriveMutation.mutate()}
                 disabled={arriveMutation.isPending}
@@ -330,7 +337,7 @@ export default function ShipmentDetailPage() {
             )}
 
             {/* Out for Delivery Action */}
-            {[ROLES.ADMIN, ROLES.TRANSPORTER, ROLES.DRIVER].includes(userRole) && ['ARRIVED_AT_DESTINATION'].includes(shipment.status) && (
+            {shipment.allowed_actions?.out_for_delivery && (
               <button
                 onClick={() => outForDeliveryMutation.mutate()}
                 disabled={outForDeliveryMutation.isPending}
@@ -341,7 +348,7 @@ export default function ShipmentDetailPage() {
             )}
 
             {/* Delivery Action */}
-            {['OUT_FOR_DELIVERY'].includes(shipment.status) && (
+            {shipment.allowed_actions?.confirm_delivery && (
               <button
                 onClick={() => navigate('/deliveries', { state: { shipmentId: sId } })}
                 className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-mono font-bold shadow-xs transition-all"
@@ -350,12 +357,15 @@ export default function ShipmentDetailPage() {
               </button>
             )}
 
+            {shipment.status === 'OUT_FOR_DELIVERY' && !shipment.allowed_actions?.confirm_delivery &&
+              <span>Awaiting delivery inspection by the buyer.</span>}
             {/* Cancel Action */}
-            {['DRIVER_ASSIGNED', 'LOADED', 'DISPATCHED', 'IN_TRANSIT'].includes(shipment.status) && (
+            {shipment.allowed_actions?.cancel && (
               <button
                 onClick={() => {
-                  if (window.confirm('Are you sure you want to cancel this shipment consignment?')) {
-                    cancelMutation.mutate('Cancelled via management console')
+                  const reason = window.prompt('Reason for cancelling this shipment')?.trim()
+                  if (reason) {
+                    cancelMutation.mutate(reason)
                   }
                 }}
                 disabled={cancelMutation.isPending}
@@ -395,11 +405,12 @@ export default function ShipmentDetailPage() {
               {shipment.return_disposition && <p className="text-xs">Disposition: <span className="font-mono">{shipment.return_disposition}</span></p>}
               <p className="text-xs text-stone-500">Receiver: {shipment.return_received_by}</p>
             </div>
-          ) : can('returns:receive') ? (
+          ) : shipment.allowed_actions?.receive_return ? (
             <div className="space-y-4">
               <div className="flex gap-2 border-b border-stone-200 pb-2">
                 <button
                   type="button"
+                  hidden={shipment.status !== 'CANCELLED'}
                   onClick={() => setReturnMode('full')}
                   className={`px-3 py-1 text-xs font-medium rounded-lg transition-colors ${returnMode === 'full' ? 'bg-forest text-white' : 'glass-control text-stone-600'}`}
                 >
@@ -492,11 +503,11 @@ export default function ShipmentDetailPage() {
                 <span className="w-2 h-2 rounded-full bg-[#244634]" />
                 Connected Consignment Timeline
               </h2>
-              <span className="text-xs font-mono text-stone-500 font-medium">Stage {activeIdx + 1} of {TIMELINE_STAGES.length}</span>
+              <span className="text-xs font-mono text-stone-500 font-medium">Stage {activeIdx + 1} of {stages.length}</span>
             </div>
 
             <div className="relative pl-6 space-y-8 before:absolute before:left-3 before:top-2 before:bottom-2 before:w-0.5 before:bg-stone-200">
-              {TIMELINE_STAGES.map((stage, idx) => {
+              {stages.map((stage, idx) => {
                 const isPast = idx < activeIdx
                 const isCurrent = idx === activeIdx
 
@@ -522,7 +533,7 @@ export default function ShipmentDetailPage() {
                         </h3>
                         {isCurrent && (
                           <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-amber-100 text-amber-900 font-semibold border border-amber-200 animate-pulse">
-                            Active Stage
+                            {['CANCELLED', 'DELIVERY_REJECTED', 'PARTIALLY_DELIVERED', 'DELIVERED'].includes(shipment.status) ? 'Final outcome' : 'Active stage'}
                           </span>
                         )}
                       </div>
@@ -542,7 +553,7 @@ export default function ShipmentDetailPage() {
                 <h3 className="text-base font-bold text-stone-900">Corridor Milestones & Checkpoints</h3>
               </div>
 
-              {[ROLES.DRIVER, ROLES.TRANSPORTER].includes(userRole) && shipment.status === 'IN_TRANSIT' && (
+              {shipment.allowed_actions?.record_checkpoint && (
                 <button
                   onClick={() => setShowCheckpointModal(true)}
                   className="px-3 py-1.5 rounded-lg bg-stone-100 border border-stone-200 hover:bg-stone-200/80 text-stone-700 text-xs font-mono font-semibold flex items-center gap-1.5 transition-all"
@@ -552,7 +563,7 @@ export default function ShipmentDetailPage() {
               )}
             </div>
 
-            {checkpointsLoading ? (
+            {checkpointsError ? <p role="alert">Unable to load checkpoints. <button onClick={() => retryCheckpoints()}>Retry</button></p> : checkpointsLoading ? (
               <div className="py-6 text-center text-xs font-mono text-stone-400 animate-pulse">
                 Querying corridor milestones...
               </div>

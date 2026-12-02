@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -16,20 +17,18 @@ import { EmptyState } from '../../components/common/EmptyState'
 export default function WarehousesListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
 
-  const { data: warehouses, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['warehouses'],
-    queryFn: () => warehousesApi.list().then(res => res.data),
+  const { data: warehouses, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['warehouses', page, search],
+    queryFn: () => warehousesApi.list({ page, page_size: 20, q: search }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const warehouseList = Array.isArray(warehouses) ? warehouses : warehouses?.items || []
-  const filtered = warehouseList.filter(wh =>
-    wh.name?.toLowerCase().includes(search.toLowerCase()) ||
-    wh.city?.toLowerCase().includes(search.toLowerCase()) ||
-    wh.state?.toLowerCase().includes(search.toLowerCase())
-  )
+  const filtered = warehouseList
+
 
   const canCreate = isRoleAllowed(user?.role, [ROLES.ADMIN]) || isRoleAllowed(user?.role, [ROLES.WAREHOUSE_MANAGER])
 
@@ -74,7 +73,7 @@ export default function WarehousesListPage() {
             type="text"
             placeholder="Search warehouse name, city, state..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-10 glass-control border-[#E1DDD0] text-sm text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
@@ -85,7 +84,8 @@ export default function WarehousesListPage() {
       </div>
 
       {/* Grid of Warehouses */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={warehouseList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Reading warehouse telemetry...</span>

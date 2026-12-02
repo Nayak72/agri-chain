@@ -1,4 +1,7 @@
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useAuth } from '../../context/AuthContext'
+import { getApiError } from '../../utils'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, useNavigate } from 'react-router-dom'
 import { ArrowLeft, User, ShieldCheck, AlertCircle, Phone, Mail, MapPin, Truck } from 'lucide-react'
 import { driversApi } from '../../api/commerce.api'
@@ -14,6 +17,14 @@ export default function DriverDetailPage() {
   const { data: driver, isLoading, error } = useQuery({
     queryKey: ['driver', id],
     queryFn: () => driversApi.get(id).then(res => res.data),
+  })
+
+  const { user } = useAuth()
+  const client = useQueryClient()
+  const [accountId, setAccountId] = useState('')
+  const link = useMutation({
+    mutationFn: () => driversApi.linkUser(id, accountId.trim()),
+    onSuccess: () => client.invalidateQueries(),
   })
 
   if (isLoading) {
@@ -58,6 +69,12 @@ export default function DriverDetailPage() {
         DRIVERS_DIRECTORY
       </Button>
 
+      {!driver.user_id && (user?.role === 'ADMIN' ?
+        <form onSubmit={event => { event.preventDefault(); link.mutate() }}>
+          <label>Approved driver account ID <input required value={accountId} onChange={event => setAccountId(event.target.value)} /></label>
+          <Button disabled={link.isPending}>Approve account link</Button>
+          {link.error && <p role="alert">{getApiError(link.error, 'Unable to link account').message}</p>}
+        </form> : <p>An administrator must link this driver to an approved login account before assignment.</p>)}
       {/* Identity Card */}
       <Card className="glass-panel-strong border-[#E1DDD0] shadow-sm">
         <CardContent className="p-8">

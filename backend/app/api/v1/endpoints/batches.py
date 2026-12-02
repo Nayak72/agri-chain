@@ -14,7 +14,7 @@ from app.core.constants import ProduceType, QualityGrade, PackagingType, BatchSt
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.schemas.validators import validate_shelf_life
 
 router = APIRouter()
@@ -165,7 +165,8 @@ async def list_batches(
     status: Optional[BatchStatus] = None,
     farm_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     conditions = []
     if current_user["role"] == UserRole.FARMER:
@@ -194,7 +195,10 @@ async def list_batches(
         conditions.append({"farm_id": farm_id})
     
     query = {"$and": conditions} if conditions else {}
-    batches = await db.produce_batches.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'batch_id', 'produce_type', 'harvest_location')
+
+    batches = await db.produce_batches.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(BatchResponse, await _with_stock(db, b)) for b in batches]
 
 

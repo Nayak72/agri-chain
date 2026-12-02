@@ -1,3 +1,4 @@
+import ListPagination from '../../components/common/ListPagination'
 import { ROLES, isRoleAllowed } from '../../constants/roles'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -16,20 +17,18 @@ import { EmptyState } from '../../components/common/EmptyState'
 export default function DriversListPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
+  const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
 
-  const { data: drivers, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['drivers'],
-    queryFn: () => driversApi.list().then(res => res.data),
+  const { data: drivers, isError, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['drivers', page, search],
+    queryFn: () => driversApi.list({ page, page_size: 20, q: search }).then(res => res.data),
     staleTime: 30_000,
   })
 
   const driverList = Array.isArray(drivers) ? drivers : drivers?.items || []
-  const filtered = driverList.filter(d =>
-    d.name?.toLowerCase().includes(search.toLowerCase()) ||
-    d.phone?.toLowerCase().includes(search.toLowerCase()) ||
-    d.city?.toLowerCase().includes(search.toLowerCase())
-  )
+  const filtered = driverList
+
 
   const canCreate = isRoleAllowed(user?.role, [ROLES.ADMIN]) || isRoleAllowed(user?.role, [ROLES.TRANSPORTER])
 
@@ -75,7 +74,7 @@ export default function DriversListPage() {
             type="text"
             placeholder="Search driver name, phone, license..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setPage(1); setSearch(e.target.value) }}
             className="pl-10 glass-control border-[#E1DDD0] text-sm text-[#26312A] placeholder:text-[#7A887E] focus-visible:ring-[#244634]"
           />
         </div>
@@ -86,7 +85,8 @@ export default function DriversListPage() {
       </div>
 
       {/* Grid of Drivers */}
-      {isLoading ? (
+      <ListPagination page={page} setPage={setPage} hasNext={driverList.length === 20} />
+      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Reading driver records...</span>

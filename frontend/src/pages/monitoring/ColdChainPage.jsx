@@ -166,7 +166,9 @@ export default function ColdChainPage() {
   useEffect(() => {
     if (selectedShipmentId) {
       selectedShipmentRef.current = selectedShipmentId
-      setSearchParams({ shipmentId: selectedShipmentId })
+      if (searchParams.get('shipmentId') !== selectedShipmentId) {
+        setSearchParams({ shipmentId: selectedShipmentId }, { replace: true })
+      }
       setReadings([])
       setAlerts([])
       setSimulation(null)

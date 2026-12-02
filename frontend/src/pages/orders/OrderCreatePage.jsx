@@ -56,7 +56,7 @@ export default function OrderCreatePage() {
 
   // Handle initial batch passed via location state
   useEffect(() => {
-    if (initialBatchId && batches.length > 0) {
+    if (initialBatchId && !form.batch_id && batches.length > 0) {
       handleBatchSelect(initialBatchId)
     }
   }, [initialBatchId, batches])

@@ -16,7 +16,7 @@ from app.core.constants import (
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.core.access import get_transporter_for_user, get_driver_for_user, assert_can_view_shipment, shipment_scope
 from app.services.shipment_workflow import transition_shipment, cancel_shipment
 from app.services.inventory_service import release_stock, kilograms_to_grams
@@ -85,11 +85,13 @@ class ShipmentResponse(BaseModel):
     actual_arrival_time: Optional[datetime] = None
     status: ShipmentStatus
     is_delayed: bool = False
+    allowed_actions: dict[str, bool] = Field(default_factory=dict)
     status_history: List[dict] = Field(default_factory=list)
     cancellation_reason: Optional[str] = None
     return_received_at: Optional[datetime] = None
     return_received_by: Optional[str] = None
     returned_quantity_kg: Optional[float] = None
+    unreturned_quantity_kg: Optional[float] = None
     returned_usable_quantity_kg: Optional[float] = None
     returned_damaged_quantity_kg: Optional[float] = None
     returned_rejected_quantity_kg: Optional[float] = None
@@ -99,9 +101,28 @@ class ShipmentResponse(BaseModel):
     updated_at: Optional[datetime] = None
 
 
-def _shipment_response(shipment):
+def _shipment_response(shipment, role):
     doc = dict(shipment)
+    status = doc["status"]
+    operator = role in (UserRole.ADMIN, UserRole.DRIVER, UserRole.TRANSPORTER)
+    doc["allowed_actions"] = {
+        "load": (operator or role == UserRole.WAREHOUSE_MANAGER) and status == "DRIVER_ASSIGNED",
+        "dispatch": operator and status == "LOADED",
+        "start_transit": operator and status == "DISPATCHED",
+        "arrive": operator and status == "IN_TRANSIT",
+        "out_for_delivery": operator and status == "ARRIVED_AT_DESTINATION",
+        "simulate_telemetry": operator and status == "IN_TRANSIT",
+        "record_checkpoint": role == UserRole.DRIVER and status == "IN_TRANSIT",
+        "confirm_delivery": role == UserRole.BUYER and status == "OUT_FOR_DELIVERY",
+        "reject_delivery": role == UserRole.BUYER and status == "OUT_FOR_DELIVERY",
+        "cancel": role in (UserRole.ADMIN, UserRole.TRANSPORTER) and status in ("DRIVER_ASSIGNED", "LOADED", "DISPATCHED", "IN_TRANSIT"),
+        "receive_return": role in (UserRole.ADMIN, UserRole.WAREHOUSE_MANAGER) and not doc.get("return_received_at") and (
+            status in ("DELIVERY_REJECTED", "PARTIALLY_DELIVERED") or (status == "CANCELLED" and bool(doc.get("actual_dispatch_time")))
+        ),
+    }
     arrival, expected = doc.get("actual_arrival_time"), doc.get("expected_arrival_time")
+    if expected and not arrival and status in ("DRIVER_ASSIGNED", "LOADED", "DISPATCHED", "IN_TRANSIT"):
+        arrival = datetime.now(expected.tzinfo)
     doc["is_delayed"] = bool(arrival and expected and arrival > expected)
     return doc
 
@@ -143,6 +164,8 @@ async def create_shipment(
     if vehicle.get("transporter_id") != t_id and current_user["role"] != UserRole.ADMIN:
         raise ForbiddenError("Vehicle does not belong to this transporter")
 
+    if not vehicle.get("category") or vehicle["category"] != quotation.get("proposed_vehicle_category"):
+        raise ValidationError("Vehicle category must match the accepted quotation")
     # W-03: Vehicle capacity and refrigeration suitability check
     total_cargo = float(booking.get("cargo_quantity_kg", 0.0))
     payload_cap = float(vehicle.get("max_payload_kg") or vehicle.get("capacity_kg") or 0.0)
@@ -161,6 +184,8 @@ async def create_shipment(
             raise ValidationError("Vehicle temperature capability does not cover the booking's required range")
 
     driver = await resolve_doc(db.drivers, shipment_data.driver_id, "Driver", business_key="driver_id")
+    if not driver.get("user_id"):
+        raise ValidationError("An administrator must link the driver login before assignment")
     if driver.get("transporter_id") != t_id and current_user["role"] != UserRole.ADMIN:
         raise ForbiddenError("Driver does not belong to this transporter")
 
@@ -208,12 +233,19 @@ async def create_shipment(
         )
         if order_claim.matched_count == 0:
             raise ConflictError("Purchase order is no longer accepted")
+        if await db.shipments.find_one({
+            "purchase_order_id": str(po["_id"]), "status": "CANCELLED",
+            "actual_dispatch_time": {"$ne": None}, "return_received_at": None,
+        }, session=session):
+            raise ConflictError("Receive and inspect the previously dispatched cargo before assigning another shipment")
         result = await db.shipments.insert_one(to_mongo(shipment_doc), session=session)
         shipment_doc["_id"] = result.inserted_id
 
         # Lock vehicle
         vehicle_lock = await db.vehicles.update_one(
-            {"_id": vehicle["_id"], "status": "AVAILABLE"},
+            {"_id": vehicle["_id"], "status": "AVAILABLE", **{
+                key: vehicle.get(key) for key in ("category", "max_payload_kg", "refrigeration_available", "temperature_min", "temperature_max")
+            }},
             {"$set": {"status": "ASSIGNED", "current_assignment": str(result.inserted_id), "updated_at": now}},
             session=session
         )
@@ -261,7 +293,7 @@ async def create_shipment(
         )
     await run_in_txn(_transaction)
 
-    return to_response(ShipmentResponse, _shipment_response(shipment_doc))
+    return to_response(ShipmentResponse, _shipment_response(shipment_doc, current_user["role"]))
 
 
 @router.get("", response_model=List[ShipmentResponse])
@@ -273,7 +305,8 @@ async def list_shipments(
     driver_id: Optional[str] = None,
     vehicle_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     query = await shipment_scope(db, current_user)
 
@@ -286,8 +319,11 @@ async def list_shipments(
     if vehicle_id:
         query["vehicle_id"] = vehicle_id
 
-    shipments = await db.shipments.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    return [to_response(ShipmentResponse, _shipment_response(s)) for s in shipments]
+    if q:
+        add_text_search(query, q, 'shipment_id', 'pickup_city', 'destination_city')
+
+    shipments = await db.shipments.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    return [to_response(ShipmentResponse, _shipment_response(s, current_user["role"])) for s in shipments]
 
 
 @router.get("/{shipment_id}", response_model=ShipmentResponse)
@@ -298,7 +334,7 @@ async def get_shipment(
 ):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
-    return to_response(ShipmentResponse, _shipment_response(shipment))
+    return to_response(ShipmentResponse, _shipment_response(shipment, current_user["role"]))
 
 
 @router.post("/{shipment_id}/load", response_model=ShipmentResponse)
@@ -394,7 +430,7 @@ async def load_shipment(
         return updated
     updated = await run_in_txn(_transaction)
 
-    return to_response(ShipmentResponse, _shipment_response(updated))
+    return to_response(ShipmentResponse, _shipment_response(updated, current_user["role"]))
 
 
 @router.post("/{shipment_id}/dispatch", response_model=ShipmentResponse)
@@ -444,7 +480,7 @@ async def dispatch_shipment(
         return updated
     updated = await run_in_txn(_transaction)
 
-    return to_response(ShipmentResponse, _shipment_response(updated))
+    return to_response(ShipmentResponse, _shipment_response(updated, current_user["role"]))
 
 
 @router.post("/{shipment_id}/start-transit", response_model=ShipmentResponse)
@@ -468,7 +504,7 @@ async def start_transit(
         )
         return updated
     updated = await run_in_txn(_transaction)
-    return to_response(ShipmentResponse, _shipment_response(updated))
+    return to_response(ShipmentResponse, _shipment_response(updated, current_user["role"]))
 
 
 @router.post("/{shipment_id}/arrive", response_model=ShipmentResponse)
@@ -493,7 +529,7 @@ async def arrive_at_destination(
         )
         return updated
     updated = await run_in_txn(_transaction)
-    return to_response(ShipmentResponse, _shipment_response(updated))
+    return to_response(ShipmentResponse, _shipment_response(updated, current_user["role"]))
 
 
 @router.post("/{shipment_id}/out-for-delivery", response_model=ShipmentResponse)
@@ -517,7 +553,7 @@ async def set_out_for_delivery(
         )
         return updated
     updated = await run_in_txn(_transaction)
-    return to_response(ShipmentResponse, _shipment_response(updated))
+    return to_response(ShipmentResponse, _shipment_response(updated, current_user["role"]))
 
 
 @router.post("/{shipment_id}/cancel", response_model=ShipmentResponse)
@@ -541,7 +577,7 @@ async def cancel_shipment_endpoint(
         )
         return updated
     updated = await run_in_txn(_transaction)
-    return to_response(ShipmentResponse, _shipment_response(updated))
+    return to_response(ShipmentResponse, _shipment_response(updated, current_user["role"]))
 
 
 @router.post("/{shipment_id}/return-receipt", response_model=ShipmentResponse)
@@ -599,7 +635,7 @@ async def receive_shipment_return(shipment_id: str, data: ShipmentReturnReceipt,
             payload={"quantity_kg": data.returned_quantity_kg, "condition": data.condition.strip()}, session=session)
         return await db.shipments.find_one({"_id": shipment["_id"]}, session=session)
 
-    return to_response(ShipmentResponse, _shipment_response(await run_in_txn(transaction)))
+    return to_response(ShipmentResponse, _shipment_response(await run_in_txn(transaction), current_user["role"]))
 
 
 @router.post("/{shipment_id}/partial-return", response_model=ShipmentResponse)
@@ -625,6 +661,8 @@ async def receive_partial_shipment_return(
 
     status = shipment.get("status")
     allowed_statuses = ("CANCELLED", "DELIVERY_REJECTED", "PARTIALLY_DELIVERED")
+    if status == "CANCELLED" and not shipment.get("actual_dispatch_time"):
+        raise ValidationError("Only dispatched cargo can be returned")
     if status not in allowed_statuses:
         raise ValidationError(f"Returns are only permitted for CANCELLED, DELIVERY_REJECTED, or PARTIALLY_DELIVERED shipments (current: {status})")
 
@@ -636,6 +674,8 @@ async def receive_partial_shipment_return(
         eligible_max = Decimal(str(loaded_weight))
     else:
         report = await db.delivery_reports.find_one({"$or": [{"shipment_id": str(shipment["_id"])}, {"shipment_id": shipment.get("shipment_id")}]})
+        if not report:
+            raise ConflictError("Delivery inspection is required to reconcile this return")
         delivered = Decimal(str(report.get("delivered_quantity_kg", 0.0))) if report else Decimal("0")
         eligible_max = Decimal(str(loaded_weight)) - delivered
 
@@ -674,6 +714,7 @@ async def receive_partial_shipment_return(
                 "return_received_at": now,
                 "return_received_by": current_user["sub"],
                 "returned_quantity_kg": total_ret_float,
+                "unreturned_quantity_kg": float(eligible_max - total_returned_parts),
                 "returned_usable_quantity_kg": data.usable_quantity_kg,
                 "returned_damaged_quantity_kg": data.damaged_quantity_kg,
                 "returned_rejected_quantity_kg": data.rejected_quantity_kg,
@@ -687,7 +728,7 @@ async def receive_partial_shipment_return(
 
         # 1. Usable quantity handling
         if data.usable_quantity_kg > 0:
-            if order.get("status") in ("CANCELLED", "FAILED"):
+            if order.get("status") in ("CANCELLED", "FAILED", "FULFILLED"):
                 await release_stock(db, inv_id, data.usable_quantity_kg, session)
                 inv_fresh = await db.inventory_items.find_one({"_id": ObjectId(inv_id)}, session=session)
                 prev_avail = inventory["available_kg"]
@@ -750,13 +791,14 @@ async def receive_partial_shipment_return(
                 "created_at": now
             }, session=session)
 
-        non_resellable = float(Decimal(str(data.damaged_quantity_kg)) + Decimal(str(data.rejected_quantity_kg)))
-        if non_resellable > 0 and order.get("status") == "ACCEPTED":
-            await db.purchase_orders.update_one(
-                {"_id": order["_id"]},
-                {"$inc": {"accepted_quantity_kg": -non_resellable}, "$set": {"updated_at": now}},
-                session=session
+        if status == "CANCELLED":
+            result = await db.purchase_orders.update_one(
+                {"_id": order["_id"], "status": "ACCEPTED"},
+                {"$set": {"accepted_quantity_kg": data.usable_quantity_kg, "updated_at": now}},
+                session=session,
             )
+            if not result.matched_count:
+                raise ConflictError("Order reservation changed during return reconciliation")
 
         await append_ledger_block(
             db, event_type=LedgerEventType.SHIPMENT_RETURN_RECEIVED,
@@ -765,6 +807,7 @@ async def receive_partial_shipment_return(
             event_summary=f"Shipment return received ({total_ret_float}kg: usable={data.usable_quantity_kg}kg, damaged={data.damaged_quantity_kg}kg, rejected={data.rejected_quantity_kg}kg)",
             payload={
                 "quantity_kg": total_ret_float,
+                "unreturned_kg": float(eligible_max - total_returned_parts),
                 "usable_kg": data.usable_quantity_kg,
                 "damaged_kg": data.damaged_quantity_kg,
                 "rejected_kg": data.rejected_quantity_kg,
@@ -775,7 +818,7 @@ async def receive_partial_shipment_return(
 
         return await db.shipments.find_one({"_id": shipment["_id"]}, session=session)
 
-    return to_response(ShipmentResponse, _shipment_response(await run_in_txn(transaction)))
+    return to_response(ShipmentResponse, _shipment_response(await run_in_txn(transaction), current_user["role"]))
 
 
 @router.get("/{shipment_id}/timeline")

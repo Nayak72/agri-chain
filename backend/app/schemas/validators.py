@@ -52,7 +52,9 @@ def validate_shelf_life(days: int) -> int:
     return days
 
 
-def validate_temperature_range(temp_min: Optional[float], temp_max: Optional[float]) -> None:
+def validate_temperature_range(temp_min: Optional[float], temp_max: Optional[float], required: bool = False) -> None:
+    if required and (temp_min is None or temp_max is None):
+        raise ValidationError("Refrigeration requires both minimum and maximum temperatures")
     if temp_min is not None and temp_max is not None:
         if temp_min >= temp_max:
             raise ValidationError(f"Minimum temperature ({temp_min}°C) must be less than maximum temperature ({temp_max}°C)")

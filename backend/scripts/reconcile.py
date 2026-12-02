@@ -21,8 +21,18 @@ async def reconcile(db):
     violations = []
     consumed = defaultdict(float)
     for order in await db.purchase_orders.find({"status": {"$in": list(CONSUMING_ORDER_STATUSES)}}).to_list(None):
-        quantity = float(order.get("accepted_quantity_kg") or order.get("requested_quantity_kg") or 0)
+        reserved = order.get("accepted_quantity_kg")
+        quantity = float(order.get("requested_quantity_kg", 0) if reserved is None else reserved)
         consumed[str(order.get("batch_id"))] += quantity
+
+    # Graded returns remove lost or unusable cargo from the order reservation.
+    # That cargo remains consumed even after the buyer cancels the order.
+    async for receipt in db.shipments.find({"status": "CANCELLED", "returned_usable_quantity_kg": {"$ne": None}}):
+        from bson import ObjectId
+        order_id = receipt.get("purchase_order_id")
+        order = await db.purchase_orders.find_one({"_id": ObjectId(order_id)}) if ObjectId.is_valid(order_id) else None
+        if order:
+            consumed[str(order["batch_id"])] += receipt["loaded_weight_kg"] - receipt["returned_usable_quantity_kg"]
 
     # Account for returned goods that restored available stock
     for return_mov in await db.inventory_movements.find({"type": "RETURN_RECEIPT_USABLE"}).to_list(None):

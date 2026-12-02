@@ -110,8 +110,8 @@ class AnalyticsService:
         
         # Calculate actual weights
         shipment_weight_pipeline = [
-            {"$match": {**query, "status": {"$in": ["DELIVERED", "PARTIALLY_DELIVERED"]}}},
-            {"$group": {"_id": None, "total_weight": {"$sum": "$cargo_quantity_kg"}}}
+            {"$match": {**query, "status": {"$in": ["DELIVERED", "PARTIALLY_DELIVERED", "DELIVERY_REJECTED"]}}},
+            {"$group": {"_id": None, "total_weight": {"$sum": "$loaded_weight_kg"}}}
         ]
         weight_res = await db.shipments.aggregate(shipment_weight_pipeline).to_list(1)
         total_dispatched_kg = float(weight_res[0]["total_weight"]) if weight_res and weight_res[0].get("total_weight") else 0.0
@@ -121,7 +121,8 @@ class AnalyticsService:
                 "_id": None,
                 "delivered": {"$sum": "$delivered_quantity_kg"},
                 "damaged": {"$sum": "$damaged_quantity_kg"},
-                "missing": {"$sum": "$missing_quantity_kg"},
+                "missing": {"$sum": {"$cond": [{"$eq": ["$status", "REJECTED"]}, 0, "$missing_quantity_kg"]}},
+                "rejected": {"$sum": {"$cond": [{"$eq": ["$status", "REJECTED"]}, {"$ifNull": ["$rejected_quantity_kg", "$missing_quantity_kg"]}, 0]}},
             }}
         ]
         delivery_result = await db.delivery_reports.aggregate(delivery_pipeline).to_list(1)
@@ -129,12 +130,14 @@ class AnalyticsService:
         if delivery_result:
             delivered_qty = float(delivery_result[0]["delivered"])
             damaged_qty = float(delivery_result[0]["damaged"])
-            rejected_qty = float(delivery_result[0]["missing"])
+            missing_qty = float(delivery_result[0]["missing"])
+            rejected_qty = float(delivery_result[0]["rejected"])
             if total_dispatched_kg == 0.0:
-                total_dispatched_kg = delivered_qty + damaged_qty + rejected_qty
+                total_dispatched_kg = delivered_qty + damaged_qty + rejected_qty + missing_qty
             accepted_qty = delivered_qty
         else:
             damaged_qty = 0.0
+            missing_qty = 0.0
             rejected_qty = 0.0
             accepted_qty = total_dispatched_kg
         
@@ -150,6 +153,7 @@ class AnalyticsService:
             "total_dispatched_quantity_kg": round(total_dispatched_kg, 2),
             "accepted_quantity_kg": round(accepted_qty, 2),
             "damaged_quantity_kg": round(damaged_qty, 2),
+            "missing_quantity_kg": round(missing_qty, 2),
             "rejected_quantity_kg": round(rejected_qty, 2),
             "damage_rate_percentage": round(damage_rate, 2),
             "rejection_rate_percentage": round(rejection_rate, 2),

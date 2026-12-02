@@ -24,21 +24,29 @@ export default function FreightBookingCreatePage() {
   const poState = location.state || {}
 
   // Fetch accepted purchase orders
-  const { data: poData } = useQuery({
+  const poDataQuery = useQuery({
     queryKey: ['accepted-purchase-orders'],
     queryFn: () => ordersApi.list({ status: 'ACCEPTED' }).then(res => res.data),
   })
-  const acceptedOrders = Array.isArray(poData) ? poData : poData?.items || []
+  const poData = poDataQuery.data
+  const bookingsQuery = useQuery({
+    queryKey: ['freight-bookings'],
+    queryFn: () => freightBookingsApi.list().then(r => r.data),
+  })
+  const acceptedOrders = (Array.isArray(poData) ? poData : poData?.items || []).filter(order =>
+    bookingsQuery.isSuccess && !bookingsQuery.data.some(b => b.purchase_order_id === order.id && b.status !== 'CANCELLED'))
+
 
   // Fetch batches
-  const { data: batchesData } = useQuery({
+  const batchesDataQuery = useQuery({
     queryKey: ['batches-for-booking'],
     queryFn: () => batchesApi.list().then(res => res.data),
   })
+  const batchesData = batchesDataQuery.data
   const batches = Array.isArray(batchesData) ? batchesData : batchesData?.items || []
 
   const [form, setForm] = useState({
-    purchase_order_id: poState.purchaseOrderId || '',
+    purchase_order_id: '',
     batch_ids: poState.batchId ? [poState.batchId] : [],
     cargo_quantity_kg: poState.cargoWeightKg ? String(poState.cargoWeightKg) : '',
     package_count: '100',
@@ -76,7 +84,7 @@ export default function FreightBookingCreatePage() {
 
   // Pre-select if initial PO state is provided
   useEffect(() => {
-    if (poState.purchaseOrderId && acceptedOrders.length > 0) {
+    if (poState.purchaseOrderId && !form.purchase_order_id && acceptedOrders.length > 0) {
       handlePoSelect(poState.purchaseOrderId)
     }
   }, [poState.purchaseOrderId, acceptedOrders])
@@ -90,7 +98,7 @@ export default function FreightBookingCreatePage() {
     e.preventDefault()
     setError('')
 
-    if (!form.purchase_order_id) {
+    if (!acceptedOrders.some(order => order.id === form.purchase_order_id)) {
       setError('Please select an accepted Purchase Order to book freight against.')
       return
     }
@@ -129,8 +137,8 @@ export default function FreightBookingCreatePage() {
           return
         }
       }
-      if (tempMin !== null && tempMax !== null && tempMin > tempMax) {
-        setError('Minimum temperature cannot be greater than maximum temperature.')
+      if (tempMin === null || tempMax === null || tempMin >= tempMax) {
+        setError('Enter both temperature limits with the minimum below the maximum.')
         return
       }
     }
@@ -167,6 +175,11 @@ export default function FreightBookingCreatePage() {
       setLoading(false)
     }
   }
+
+  const prerequisites = [poDataQuery, batchesDataQuery, bookingsQuery]
+  const failed = prerequisites.find(query => query.isError)
+  if (failed) return <p role="alert">Unable to load registration options. <button onClick={() => failed.refetch()}>Retry</button></p>
+  if (prerequisites.some(query => query.isLoading)) return <p>Loading options…</p>
 
   return (
     <div className="max-w-4xl mx-auto py-4 space-y-6 animate-fade-in-up">

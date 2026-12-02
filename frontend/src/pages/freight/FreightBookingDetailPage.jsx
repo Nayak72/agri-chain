@@ -26,7 +26,7 @@ export default function FreightBookingDetailPage() {
   })
 
   // Quotations query
-  const { data: quotesData, isLoading: quotesLoading } = useQuery({
+  const { data: quotesData, isLoading: quotesLoading, isError: quotesError, refetch: retryQuotes } = useQuery({
     queryKey: ['freight-quotes', id],
     queryFn: () => freightQuotesApi.list({ booking_id: id }).then(res => res.data),
     enabled: !!id,
@@ -38,10 +38,7 @@ export default function FreightBookingDetailPage() {
   const acceptQuoteMutation = useMutation({
     mutationFn: (quoteId) => freightQuotesApi.accept(quoteId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['freight-booking', id] })
-      queryClient.invalidateQueries({ queryKey: ['freight-quotes', id] })
-      queryClient.invalidateQueries({ queryKey: ['freight-bookings'] })
-      queryClient.invalidateQueries({ queryKey: ['freight-quotes-all'] })
+      queryClient.invalidateQueries()
     },
     onError: (err) => {
       const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Quotation acceptance failed.'
@@ -49,6 +46,11 @@ export default function FreightBookingDetailPage() {
     },
   })
 
+  const cancelBooking = useMutation({
+    mutationFn: () => freightBookingsApi.cancel(id),
+    onSuccess: () => queryClient.invalidateQueries(),
+    onError: err => setErrorMsg(err.response?.data?.detail || 'Unable to cancel this booking'),
+  })
   if (bookingLoading) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center space-y-3">
@@ -112,8 +114,10 @@ export default function FreightBookingDetailPage() {
             </div>
 
             <div className="flex gap-3">
+              {isBuyerOrFarmer && isOpen && <Button disabled={cancelBooking.isPending} onClick={() => { if (window.confirm('Cancel this freight booking and its submitted quotations?')) cancelBooking.mutate() }}>Cancel booking</Button>}
+              {isTransporter && isOpen && quotes.some(q => ['SUBMITTED', 'ACCEPTED'].includes(q.status)) && <span>Quotation already submitted</span>}
               {isTransporter && booking.status === 'CONFIRMED' && <Button onClick={() => navigate('/shipments/new', { state: { bookingId: bookingKey } })}>Create Shipment</Button>}
-              {isTransporter && isOpen && (
+              {isTransporter && isOpen && !quotesError && !quotesLoading && !quotes.some(q => ['SUBMITTED', 'ACCEPTED'].includes(q.status)) && (
                 <Button
                   variant="primary"
                   onClick={() => navigate('/freight-quotes', { state: { bookingId: booking.booking_id || bookingKey } })}
@@ -209,7 +213,7 @@ export default function FreightBookingDetailPage() {
           </span>
         </div>
 
-        {quotesLoading ? (
+        {quotesError ? <p role="alert">Unable to load quotations. <button onClick={() => retryQuotes()}>Retry</button></p> : quotesLoading ? (
           <div className="p-12 text-center text-[#526357] font-mono text-xs animate-pulse">
             Querying quotations ledger...
           </div>
@@ -222,7 +226,7 @@ export default function FreightBookingDetailPage() {
             <p className="text-xs text-[#526357] max-w-sm mx-auto mb-4">
               Transporters will review this dispatch request and submit pricing bids shortly.
             </p>
-            {isTransporter && isOpen && (
+            {isTransporter && isOpen && !quotesError && !quotesLoading && !quotes.some(q => ['SUBMITTED', 'ACCEPTED'].includes(q.status)) && (
               <Button
                 variant="outline"
                 size="sm"

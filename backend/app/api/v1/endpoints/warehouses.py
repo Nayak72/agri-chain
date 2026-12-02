@@ -10,7 +10,7 @@ from app.core.permissions import get_current_user, get_current_admin_user
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import UserRole
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.schemas.validators import validate_temperature_range
 from app.db.unit_of_work import run_in_txn
 from app.services.warehouse_capacity import lock_warehouse, occupancy
@@ -117,7 +117,8 @@ async def list_warehouses(
     is_active: Optional[bool] = None,
     manager_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     if current_user["role"] not in (UserRole.ADMIN, UserRole.WAREHOUSE_MANAGER):
         raise ForbiddenError("Not authorized to view warehouses")
@@ -132,7 +133,10 @@ async def list_warehouses(
             raise ValidationError("Invalid manager ID")
         query["manager_id"] = manager_id
     
-    warehouses = await db.warehouses.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'name', 'city', 'state')
+
+    warehouses = await db.warehouses.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(WarehouseResponse, w) for w in warehouses]
 
 

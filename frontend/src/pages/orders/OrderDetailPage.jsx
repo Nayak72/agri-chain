@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Truck, Check, X, Ban, AlertCircle } from 'lucide-react'
-import { ordersApi } from '../../api/commerce.api'
+import { freightBookingsApi, ordersApi } from '../../api/commerce.api'
 import { useAuth } from '../../context/AuthContext'
 import { formatCurrency, formatWeight, formatDate, formatDateTime, getStatusColor, formatStatus } from '../../utils'
 import { Button } from '../../components/ui/button'
@@ -22,6 +22,13 @@ export default function OrderDetailPage() {
     queryKey: ['purchase-order', id],
     queryFn: () => ordersApi.get(id).then(res => res.data),
   })
+
+  const bookingQuery = useQuery({
+    queryKey: ['order-bookings', order?.id],
+    enabled: order?.status === 'ACCEPTED',
+    queryFn: () => freightBookingsApi.list({ purchase_order_id: order.id }).then(r => r.data),
+  })
+  const booking = bookingQuery.data?.find(b => b.status !== 'CANCELLED')
 
   // Accept mutation
   const acceptMutation = useMutation({
@@ -147,14 +154,16 @@ export default function OrderDetailPage() {
                 </>
               )}
 
-              {order.status === 'ACCEPTED' && (
+              {bookingQuery.isError && <p role="alert">Unable to load freight bookings. <button onClick={() => bookingQuery.refetch()}>Retry</button></p>}
+              {booking && <Button onClick={() => navigate(`/freight-bookings/${booking.id}`)}>View freight booking</Button>}
+              {order.status === 'ACCEPTED' && bookingQuery.isSuccess && !booking && (
                 <Button
                   variant="primary"
                   size="sm"
                   onClick={() => navigate('/freight-bookings/new', {
                     state: {
                       purchaseOrderId: orderKey,
-                      cargoWeightKg: order.requested_quantity_kg,
+                      cargoWeightKg: order.accepted_quantity_kg,
                       produceType: order.produce_type,
                       batchId: order.batch_id,
                     }
@@ -162,7 +171,7 @@ export default function OrderDetailPage() {
                   className="gap-2 bg-[#244634] hover:bg-[#1A3326] text-white shadow-sm"
                 >
                   <Truck className="w-4 h-4" />
-                  <span>Book Freight Transport</span>
+                  <span>{bookingQuery.data?.length ? 'Rebook Freight' : 'Book Freight Transport'}</span>
                 </Button>
               )}
 

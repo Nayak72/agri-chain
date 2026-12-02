@@ -12,7 +12,7 @@ from app.core.permissions import get_current_user
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import DriverStatus, UserRole
 from app.utils.serialization import to_response
-from app.utils.mongo import to_mongo, resolve_doc
+from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 
 router = APIRouter()
 
@@ -69,10 +69,13 @@ async def create_driver(
         raise ForbiddenError("Only transporters or admins can create drivers")
     
     trans_id = driver_data.transporter_id
-    if not trans_id and current_user["role"] == UserRole.TRANSPORTER:
+    if current_user["role"] == UserRole.TRANSPORTER:
         t_doc = await db.transporters.find_one({"user_id": current_user["sub"]})
-        if t_doc:
-            trans_id = str(t_doc["_id"])
+        if not t_doc:
+            raise ValidationError("Register your company in the Transporter Directory first")
+        if trans_id and trans_id != str(t_doc["_id"]):
+            raise ForbiddenError("Select your own transport company")
+        trans_id = str(t_doc["_id"])
     
     if not trans_id or not ObjectId.is_valid(trans_id):
         raise ValidationError("Invalid transporter ID")
@@ -113,7 +116,8 @@ async def list_drivers(
     transporter_id: Optional[str] = None,
     status: Optional[DriverStatus] = None,
     current_user: dict = Depends(get_current_user),
-    db: AsyncIOMotorDatabase = Depends(get_database)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    q: Optional[str] = None
 ):
     if current_user["role"] not in [UserRole.ADMIN, UserRole.TRANSPORTER, UserRole.DRIVER]:
         raise ForbiddenError("Not authorized to view drivers")
@@ -134,7 +138,10 @@ async def list_drivers(
     if status:
         query["status"] = status.value if hasattr(status, "value") else str(status)
     
-    drivers = await db.drivers.find(query).sort("created_at", -1).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if q:
+        add_text_search(query, q, 'name', 'phone', 'city')
+
+    drivers = await db.drivers.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
     return [to_response(DriverResponse, d) for d in drivers]
 
 
@@ -199,16 +206,10 @@ async def link_driver_user(
     db: AsyncIOMotorDatabase = Depends(get_database)
 ):
     """Link an existing registered DRIVER account to a transporter's driver record."""
-    if current_user["role"] not in [UserRole.TRANSPORTER, UserRole.ADMIN]:
-        raise ForbiddenError("Only transporters or admins can link driver accounts")
-
+    if current_user["role"] != UserRole.ADMIN:
+        raise ForbiddenError("An administrator must approve driver account links")
     driver = await resolve_doc(db.drivers, driver_id, "Driver", business_key="driver_id")
-    
-    if current_user["role"] == UserRole.TRANSPORTER:
-        transporter = await db.transporters.find_one({"user_id": current_user["sub"]})
-        if not transporter or driver["transporter_id"] != str(transporter["_id"]):
-            raise ForbiddenError("Not authorized to manage this driver")
-    
+
     if driver.get("user_id") and driver["user_id"] != body.user_id:
         raise ConflictError("Driver profile is already linked to another user")
 
@@ -228,10 +229,12 @@ async def link_driver_user(
         raise ConflictError(f"This user account is already linked to driver {existing_link['driver_id']}")
     
     now = datetime.now(timezone.utc)
-    await db.drivers.update_one(
-        {"_id": driver["_id"]},
+    claim = await db.drivers.update_one(
+        {"_id": driver["_id"], "user_id": {"$in": [None, body.user_id]}},
         {"$set": {"user_id": body.user_id, "updated_at": now}}
     )
     
+    if not claim.matched_count:
+        raise ConflictError("Driver account link has changed")
     updated = await db.drivers.find_one({"_id": driver["_id"]})
     return to_response(DriverResponse, updated)
