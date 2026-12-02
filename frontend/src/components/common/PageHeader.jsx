@@ -31,8 +31,8 @@ export function PageHeader({
         </nav>
       )}
 
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-end justify-between gap-4">
+        <div className="min-w-0 flex-1">
           {badge && (
             <div className="mb-2">
               {typeof badge === 'string' ? (

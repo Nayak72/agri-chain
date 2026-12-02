@@ -170,6 +170,28 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
   await expect(page.getByRole('button', { name: 'Start manual simulation', exact: true })).toBeEnabled()
   expect(await page.evaluate(el => document.querySelector('.route-enter') === el, routeEnterHandle)).toBe(true)
 
+  // Verify shipment selector and metadata row never overlap across viewports
+  for (const vp of [
+    { width: 1440, height: 1000 },
+    { width: 1280, height: 800 },
+    { width: 1024, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(vp)
+    const noOverlap = await page.evaluate(() => {
+      const sel = document.getElementById('cold-chain-shipment-select')
+      const section = sel?.closest('section')
+      const meta = section?.querySelector('a[href^="/shipments/"]')?.parentElement
+      if (!sel || !meta || sel.parentElement === meta) return false
+      const a = sel.getBoundingClientRect()
+      const b = meta.getBoundingClientRect()
+      const horizontalDocOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth
+      return !horizontalDocOverflow && (a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)
+    })
+    expect(noOverlap).toBe(true)
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 })
+
   // --------------------------------------------------------------------------
   // TEST B — Manual session lifecycle (NORMAL at 1x)
   // --------------------------------------------------------------------------
