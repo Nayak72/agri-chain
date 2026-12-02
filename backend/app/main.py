@@ -1,23 +1,21 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+import asyncio
+import logging
+import os
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from pymongo.errors import DuplicateKeyError
 from app.core.config import get_settings
 from app.core.exceptions import (
     AgriChainException, agri_chain_exception_handler,
     validation_exception_handler, http_exception_handler, generic_exception_handler,
     duplicate_key_exception_handler
 )
-from pymongo.errors import DuplicateKeyError
 from app.db.mongodb import connect_to_mongo, close_mongo_connection, supports_transactions
 from app.db.indexes import create_indexes, seed_initial_data
 from app.api.v1.router import api_router
-import logging
-import os
-import asyncio
-from contextlib import suppress
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,32 +29,53 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting AgriChain backend...")
-    
+
     os.makedirs(settings.upload_directory, exist_ok=True)
-    
+
     app.state.supports_transactions = await connect_to_mongo()
     if not app.state.supports_transactions and not settings.allow_standalone_dev:
         await close_mongo_connection()
         raise RuntimeError("MongoDB transactions required: run a replica set")
     if not app.state.supports_transactions:
         logger.warning("ALLOW_STANDALONE_DEV enabled: writes are not transactional")
-    
+
     from app.db.mongodb import get_database
     db = get_database()
     await create_indexes(db)
     await seed_initial_data(db)
-    
-    from app.services.simulation_worker import run_simulation_worker
-    worker = asyncio.create_task(run_simulation_worker(db)) if app.state.supports_transactions else None
+
+    from app.services.simulation_worker import (
+        create_worker_status,
+        reconcile_orphaned_simulation_sessions,
+        run_supervised_simulation_worker,
+    )
+    app.state.simulation_worker_status = create_worker_status()
+    app.state.simulation_worker_task = None
+
+    if app.state.supports_transactions:
+        try:
+            reconciled = await reconcile_orphaned_simulation_sessions(db)
+            if reconciled["stopped"]:
+                logger.info("Stopped %d orphaned simulation sessions on startup", reconciled["stopped"])
+        except Exception:
+            logger.warning("Failed to reconcile orphaned simulation sessions on startup", exc_info=True)
+        existing_task = getattr(app.state, "simulation_worker_task", None)
+        if existing_task is None or existing_task.done():
+            app.state.simulation_worker_task = asyncio.create_task(
+                run_supervised_simulation_worker(db, app.state.simulation_worker_status)
+            )
+
     logger.info("AgriChain backend started successfully")
     try:
         yield
     finally:
         logger.info("Shutting down AgriChain backend...")
+        worker = getattr(app.state, "simulation_worker_task", None)
         if worker:
             worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker
+            with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(worker, timeout=10.0)
+            app.state.simulation_worker_task = None
         await close_mongo_connection()
     logger.info("AgriChain backend shut down complete")
 
@@ -107,10 +126,19 @@ def create_app() -> FastAPI:
     @application.get("/health/ready")
     async def health_ready():
         from app.db.mongodb import get_client, get_database
+        from app.services.simulation_worker import get_worker_health
         await get_client().admin.command("ping")
         await get_database().command("ping")
-        return {"status": "ready", "database": "connected", "transactions": application.state.supports_transactions}
+        worker = get_worker_health(application)
+        return {
+            "status": "ready",
+            "database": "connected",
+            "transactions": getattr(application.state, "supports_transactions", False),
+            "worker_running": worker["worker_running"],
+            "worker_healthy": worker["worker_healthy"],
+        }
 
     return application
+
 
 app = create_app()

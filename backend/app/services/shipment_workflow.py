@@ -23,6 +23,38 @@ def assert_valid_transition(current_state, target_state):
         raise InvalidStateTransitionError(current_state, target_state)
 
 
+async def stop_shipment_simulations(
+    db,
+    shipment,
+    now,
+    session=None,
+    reason: str = "SHIPMENT_NO_LONGER_IN_TRANSIT",
+):
+    """Terminate active or paused simulation sessions when a shipment leaves IN_TRANSIT."""
+    identifiers = [str(shipment["_id"])]
+    if shipment.get("shipment_id"):
+        identifiers.append(shipment["shipment_id"])
+    return await db.simulation_sessions.update_many(
+        {
+            "shipment_id": {"$in": identifiers},
+            "state": {"$in": ["RUNNING", "PAUSED"]},
+        },
+        {
+            "$set": {
+                "state": "STOPPED",
+                "auto_play": False,
+                "auto_next_at": None,
+                "auto_lease_owner": None,
+                "auto_lease_until": None,
+                "updated_at": now,
+                "stopped_at": now,
+                "stop_reason": reason,
+            }
+        },
+        session=session,
+    )
+
+
 async def transition_shipment(db, shipment_id, target_status, actor_id, actor_role, session=None,
                               extra_updates=None, event_summary=None):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id", session=session)
@@ -38,6 +70,8 @@ async def transition_shipment(db, shipment_id, target_status, actor_id, actor_ro
     )
     if result.matched_count != 1:
         raise ConflictError("Shipment status changed; reload and try again")
+    if current == "IN_TRANSIT" and target_status != "IN_TRANSIT":
+        await stop_shipment_simulations(db, shipment, now, session=session)
     event = {
         "LOADED": LedgerEventType.CARGO_LOADED,
         "IN_TRANSIT": LedgerEventType.SHIPMENT_IN_TRANSIT,
@@ -125,6 +159,7 @@ async def cancel_shipment(db, shipment, actor_id, actor_role, reason="User cance
     )
     if result.matched_count != 1:
         raise ConflictError("Shipment status changed")
+    await stop_shipment_simulations(db, shipment, now, session=session)
     await _release_resources(db, shipment, now, session)
     await append_ledger_block(
         db, event_type=LedgerEventType.SHIPMENT_CANCELLED, entity_type="SHIPMENT",

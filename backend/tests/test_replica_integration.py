@@ -442,3 +442,319 @@ async def test_booking_index_upgrade_retains_cancelled_history(db):
     with pytest.raises(DuplicateKeyError):
         await db.freight_bookings.insert_one({"booking_id": "FB-DUP", "purchase_order_id": "order", "status": "QUOTED"})
     assert await db.freight_bookings.count_documents({}) == 2
+
+
+async def _simulator_shipment_fixture(db, *, status="IN_TRANSIT"):
+    from app.db.indexes import create_indexes
+
+    farmer, manager, buyer = (str(ObjectId()) for _ in range(3))
+    transporter_user = str(ObjectId())
+    driver_user = str(ObjectId())
+    other_driver_user = str(ObjectId())
+    await db.users.insert_many([
+        {"_id": ObjectId(farmer), "email": f"farmer-{farmer}@test.local", "role": "FARMER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(buyer), "email": f"buyer-{buyer}@test.local", "role": "BUYER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(transporter_user), "email": f"trn-{transporter_user}@test.local", "role": "TRANSPORTER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(driver_user), "email": f"drv-{driver_user}@test.local", "role": "DRIVER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(other_driver_user), "email": f"drv2-{other_driver_user}@test.local", "role": "DRIVER", "is_active": True, "is_approved": True},
+    ])
+    farm_id = (await db.farms.insert_one({"farmer_id": farmer, "name": f"Farm-{uuid4().hex[:6]}", "is_active": True})).inserted_id
+    wh = (await db.warehouses.insert_one({"manager_id": manager, "name": f"WH-{uuid4().hex[:6]}", "capacity_kg": 10000})).inserted_id
+    batch = (await db.produce_batches.insert_one({
+        "batch_id": f"TOM-{uuid4().hex[:8]}", "farmer_id": farmer, "farm_id": str(farm_id),
+        "produce_type": "TOMATO", "initial_quantity_kg": 200,
+        "status": "CREATED", "quality_grade": "GRADE_A", "packaging_type": "CRATE",
+        "harvest_location": "Nashik", "estimated_shelf_life_end": date.today().isoformat(),
+    })).inserted_id
+    await receive(db, manager, wh, batch, accepted=200)
+    await create_indexes(db)
+    order = await purchase_orders.create_purchase_order(
+        purchase_orders.PurchaseOrderCreate(
+            produce_type="TOMATO",
+            batch_id=str(batch),
+            requested_quantity_kg=100,
+            unit_price_paise=100,
+            preferred_delivery_date=date.today() + timedelta(days=1),
+        ),
+        {"role": "BUYER", "sub": buyer},
+        db,
+    )
+    await purchase_orders.accept_purchase_order(order.id, {"role": "FARMER", "sub": farmer}, db)
+    order_id = ObjectId(order.id)
+    transporter_id = (
+        await db.transporters.insert_one({
+            "user_id": transporter_user, "approval_status": "APPROVED", "is_active": True,
+        })
+    ).inserted_id
+    vehicle_id = (
+        await db.vehicles.insert_one({
+            "transporter_id": str(transporter_id), "vehicle_id": f"VEH-{uuid4().hex[:6]}",
+            "category": "REFRIGERATED_TRUCK", "max_payload_kg": 1000,
+            "refrigeration_available": True, "status": "ASSIGNED",
+        })
+    ).inserted_id
+    driver_id = (
+        await db.drivers.insert_one({
+            "transporter_id": str(transporter_id), "driver_id": f"DRV-{uuid4().hex[:6]}",
+            "user_id": driver_user, "status": "ASSIGNED",
+        })
+    ).inserted_id
+    await db.drivers.insert_one({
+        "transporter_id": str(transporter_id), "driver_id": f"DRV-OTHER-{uuid4().hex[:6]}",
+        "user_id": other_driver_user, "status": "AVAILABLE",
+    })
+    booking_id = (
+        await db.freight_bookings.insert_one({
+            "booking_id": f"FB-{uuid4().hex[:6]}", "status": "CONFIRMED",
+            "purchase_order_id": str(order_id), "cargo_quantity_kg": 100,
+            "batch_ids": [str(batch)], "package_count": 5,
+        })
+    ).inserted_id
+    quote_id = ObjectId()
+    shipment_id = ObjectId()
+    await db.shipments.insert_one({
+        "_id": shipment_id,
+        "shipment_id": f"SHIP-{uuid4().hex[:6]}",
+        "purchase_order_id": str(order_id),
+        "booking_id": str(booking_id),
+        "accepted_quotation_id": str(quote_id),
+        "transporter_id": str(transporter_id),
+        "vehicle_id": str(vehicle_id),
+        "driver_id": str(driver_id),
+        "buyer_id": buyer,
+        "farmer_id": farmer,
+        "batch_ids": [str(batch)],
+        "produce_type": "TOMATO",
+        "cargo_quantity_kg": 100,
+        "loaded_weight_kg": 100,
+        "package_count": 5,
+        "status": status,
+    })
+    await db.vehicles.update_one({"_id": vehicle_id}, {"$set": {"current_assignment": str(shipment_id)}})
+    await db.drivers.update_one({"_id": driver_id}, {"$set": {"current_assignment": str(shipment_id)}})
+    return {
+        "shipment_id": str(shipment_id),
+        "driver": {"sub": driver_user, "role": "DRIVER"},
+        "other_driver": {"sub": other_driver_user, "role": "DRIVER"},
+        "transporter": {"sub": transporter_user, "role": "TRANSPORTER"},
+        "buyer": {"sub": buyer, "role": "BUYER"},
+        "admin": {"sub": str(ObjectId()), "role": "ADMIN"},
+        "vehicle_id": vehicle_id,
+        "driver_id": driver_id,
+    }
+
+
+async def test_simulation_session_lifecycle_manual_pause_resume_and_rbac(db):
+    ctx = await _simulator_shipment_fixture(db)
+    sid = ctx["shipment_id"]
+    driver = ctx["driver"]
+
+    # Unauthorized roles and unassigned drivers are rejected before modifying state
+    with pytest.raises(ForbiddenError):
+        await sensors.start_simulation(sid, sensors.SimulationStart(scenario="NORMAL"), ctx["buyer"], db)
+    with pytest.raises(ForbiddenError):
+        await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(scenario="NORMAL"), ctx["buyer"], db)
+    with pytest.raises(ForbiddenError):
+        await sensors.start_simulation(sid, sensors.SimulationStart(scenario="NORMAL"), ctx["other_driver"], db)
+
+    # Start creates 1 active session; duplicate start raises 409 Conflict
+    session = await sensors.start_simulation(
+        sid,
+        sensors.SimulationStart(scenario="TRANSIT_DELAY", playback_speed=10),
+        driver,
+        db,
+    )
+    assert session["state"] == "RUNNING"
+    assert session["sequence"] == 0
+    assert session["auto_play"] is False
+    with pytest.raises(ConflictError):
+        await sensors.start_simulation(sid, sensors.SimulationStart(scenario="NORMAL"), driver, db)
+    assert await db.simulation_sessions.count_documents({"shipment_id": sid}) == 1
+
+    # Manual stepping persists reading cleanly with simulated_delay & increments sequence
+    r1 = await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=session["simulation_id"]), driver, db)
+    assert r1["sequence"] == 0
+    assert r1["simulated_delay"] is True
+    sess_after_r1 = await db.simulation_sessions.find_one({"simulation_id": session["simulation_id"]})
+    assert sess_after_r1["sequence"] == 1
+
+    # Pause rejects manual stepping; resume continues from preserved sequence; stop rejects stepping
+    paused = await sensors.control_simulation(sid, session["simulation_id"], "pause", driver, db)
+    assert paused["state"] == "PAUSED"
+    with pytest.raises(ConflictError):
+        await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=session["simulation_id"]), driver, db)
+
+    resumed = await sensors.control_simulation(sid, session["simulation_id"], "resume", driver, db)
+    assert resumed["state"] == "RUNNING"
+    assert resumed["sequence"] == 1
+    r2 = await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=session["simulation_id"]), driver, db)
+    assert r2["sequence"] == 1
+
+    stopped = await sensors.control_simulation(sid, session["simulation_id"], "stop", driver, db)
+    assert stopped["state"] == "STOPPED"
+    assert stopped["auto_play"] is False
+    with pytest.raises(ConflictError):
+        await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=session["simulation_id"]), driver, db)
+
+    assert await db.sensor_readings.count_documents({"simulation_id": session["simulation_id"]}) == 2
+    assert await reconcile(db) == []
+
+
+async def test_simulation_auto_play_concurrency_and_expired_lease_recovery(db):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from app.services.simulation_worker import process_one_auto_tick
+
+    ctx = await _simulator_shipment_fixture(db)
+    sid = ctx["shipment_id"]
+    driver = ctx["driver"]
+    now = datetime.now(timezone.utc)
+
+    # Starting auto_play when worker is offline must be rejected cleanly
+    unhealthy_req = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(supports_transactions=True, simulation_worker_task=None, simulation_worker_status=None))
+    )
+    with pytest.raises(ConflictError):
+        await sensors.start_simulation(
+            sid,
+            sensors.SimulationStart(scenario="TEMP_EXCURSION", playback_speed=60, auto_play=True),
+            driver,
+            db,
+            request=unhealthy_req,
+        )
+
+    # Healthy worker -> auto_play session starts
+    task_ok = MagicMock()
+    task_ok.done.return_value = False
+    healthy_req = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                supports_transactions=True,
+                simulation_worker_task=task_ok,
+                simulation_worker_status={
+                    "running": True,
+                    "started_at": now,
+                    "last_heartbeat_at": now,
+                    "consecutive_failures": 0,
+                    "restart_count": 0,
+                },
+            )
+        )
+    )
+    session = await sensors.start_simulation(
+        sid,
+        sensors.SimulationStart(scenario="TEMP_EXCURSION", playback_speed=60, auto_play=True),
+        driver,
+        db,
+        request=healthy_req,
+    )
+    assert session["auto_play"] is True
+
+    # Two concurrent ticks cannot claim/duplicate the same sequence=0 reading
+    outcomes = await asyncio.gather(
+        process_one_auto_tick(db, "worker-A"),
+        process_one_auto_tick(db, "worker-B"),
+    )
+    assert outcomes.count("processed") == 1
+    assert await db.sensor_readings.count_documents({"simulation_id": session["simulation_id"]}) == 1
+    assert (await db.sensor_readings.find_one({"simulation_id": session["simulation_id"]}))["sequence"] == 0
+
+    # Simulate crashed worker leaving an expired lease -> another worker recovers & releases lease
+    past = now - timedelta(seconds=120)
+    await db.simulation_sessions.update_one(
+        {"simulation_id": session["simulation_id"]},
+        {"$set": {"auto_lease_owner": "crashed-worker", "auto_lease_until": past, "auto_next_at": past}},
+    )
+    outcome2 = await process_one_auto_tick(db, "worker-rescue")
+    assert outcome2 == "processed"
+    assert await db.sensor_readings.count_documents({"simulation_id": session["simulation_id"]}) == 2
+    sess_doc = await db.simulation_sessions.find_one({"simulation_id": session["simulation_id"]})
+    assert sess_doc["sequence"] == 2
+    assert sess_doc["auto_lease_owner"] is None
+    assert sess_doc["auto_lease_until"] is None
+    assert await reconcile(db) == []
+
+
+async def test_shipment_arrival_and_cancellation_stop_simulations_and_reconcile(db):
+    from datetime import datetime, timezone
+    from app.api.v1.endpoints import shipments
+    from app.services.simulation_worker import reconcile_orphaned_simulation_sessions
+
+    # Part A: Arrival at destination stops RUNNING session, rejects post-transit reads, keeps history & idempotent stop
+    ctx1 = await _simulator_shipment_fixture(db)
+    sid1 = ctx1["shipment_id"]
+    sess1 = await sensors.start_simulation(
+        sid1,
+        sensors.SimulationStart(scenario="TEMP_EXCURSION", playback_speed=60, auto_play=True),
+        ctx1["driver"],
+        db,
+    )
+    for _ in range(4):
+        await sensors.next_reading_endpoint(sid1, sensors.ReadingRequest(session_id=sess1["simulation_id"]), ctx1["driver"], db)
+
+    # Alert exists, acknowledge keeps ACTIVE distinct from resolution
+    alerts = await sensors.get_sensor_alerts(sid1, page=1, page_size=20, status=None, severity=None, current_user=ctx1["driver"], db=db)
+    assert len(alerts) == 1
+    assert alerts[0].severity == "WARNING"
+    await sensors.acknowledge_alert(alerts[0].id, ctx1["driver"], db)
+    ack_doc = await db.sensor_alerts.find_one({"_id": ObjectId(alerts[0].id)})
+    assert ack_doc["status"] == "ACTIVE" and ack_doc["acknowledged_by"] == ctx1["driver"]["sub"]
+
+    # Arrive at destination atomically stops simulation session
+    arrived = await shipments.arrive_at_destination(sid1, ctx1["driver"], db)
+    assert arrived.status == "ARRIVED_AT_DESTINATION"
+    stopped_sess1 = await db.simulation_sessions.find_one({"simulation_id": sess1["simulation_id"]})
+    assert stopped_sess1["state"] == "STOPPED"
+    assert stopped_sess1["auto_play"] is False
+    assert stopped_sess1["stop_reason"] == "SHIPMENT_NO_LONGER_IN_TRANSIT"
+
+    with pytest.raises(ConflictError):
+        await sensors.next_reading_endpoint(sid1, sensors.ReadingRequest(session_id=sess1["simulation_id"]), ctx1["driver"], db)
+
+    # Idempotent stop succeeds cleanly even post-arrival; historical readings & alerts remain accessible
+    idempotent_stop = await sensors.control_simulation(sid1, sess1["simulation_id"], "stop", ctx1["driver"], db)
+    assert idempotent_stop["state"] == "STOPPED"
+    hist_readings = await sensors.get_sensor_readings(sid1, page=1, page_size=50, current_user=ctx1["buyer"], db=db)
+    assert len(hist_readings) == 4
+    assert (await sensors.get_sensor_alerts(sid1, page=1, page_size=20, status=None, severity=None, current_user=ctx1["buyer"], db=db))[0].status == "ACTIVE"
+
+    # Part B: Cancellation stops PAUSED session cleanly too
+    ctx2 = await _simulator_shipment_fixture(db)
+    sid2 = ctx2["shipment_id"]
+    sess2 = await sensors.start_simulation(sid2, sensors.SimulationStart(scenario="NORMAL"), ctx2["driver"], db)
+    await sensors.control_simulation(sid2, sess2["simulation_id"], "pause", ctx2["driver"], db)
+    cancelled = await shipments.cancel_shipment_endpoint(
+        sid2,
+        shipments.ShipmentCancelRequest(reason="Route aborted"),
+        ctx2["transporter"],
+        db,
+    )
+    assert cancelled.status == "CANCELLED"
+    stopped_sess2 = await db.simulation_sessions.find_one({"simulation_id": sess2["simulation_id"]})
+    assert stopped_sess2["state"] == "STOPPED"
+    assert stopped_sess2["stop_reason"] == "SHIPMENT_NO_LONGER_IN_TRANSIT"
+
+    # Part C: Startup/CLI reconciliation cleans pre-existing orphan without deleting telemetry
+    now = datetime.now(timezone.utc)
+    await db.simulation_sessions.insert_one({
+        "simulation_id": "SIM-ORPHAN-1",
+        "shipment_id": sid1,
+        "scenario": "NORMAL",
+        "state": "RUNNING",
+        "auto_play": True,
+        "sequence": 4,
+        "created_at": now,
+        "updated_at": now,
+    })
+    rec_result = await reconcile_orphaned_simulation_sessions(db)
+    assert rec_result["orphaned"] == 1
+    assert rec_result["stopped"] == 1
+    assert "SIM-ORPHAN-1" in rec_result["session_ids"]
+    orphan_after = await db.simulation_sessions.find_one({"simulation_id": "SIM-ORPHAN-1"})
+    assert orphan_after["state"] == "STOPPED"
+    assert orphan_after["stop_reason"] == "SHIPMENT_NO_LONGER_IN_TRANSIT"
+    assert await db.sensor_readings.count_documents({"shipment_id": sid1}) == 4
+
+    assert (await verify_ledger_integrity(db))["valid"]
+    assert await reconcile(db) == []

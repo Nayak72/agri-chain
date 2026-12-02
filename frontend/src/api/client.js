@@ -1,6 +1,6 @@
 import axios from 'axios'
 
-// In production (via Nginx), API_BASE is relative: /api/v1
+// In production (via Nginx/Vercel), API_BASE is relative: /api/v1
 // In development (via Vite proxy), it's also /api/v1 (proxied to localhost:8000)
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
@@ -13,17 +13,19 @@ export const tokenStore = {
   clear: () => { _accessToken = null },
 }
 
-// Dedicated client for unauthenticated auth endpoints.
+// Dedicated client for unauthenticated auth endpoints (allows cold-start wake-up).
 export const authClient = axios.create({
   baseURL: API_BASE,
+  timeout: 60_000,
   headers: {
     'Content-Type': 'application/json',
   },
 })
 
-// Main Axios instance for authenticated API requests
+// Main Axios instance for authenticated API requests with finite timeout.
 export const apiClient = axios.create({
   baseURL: API_BASE,
+  timeout: 45_000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -45,10 +47,10 @@ apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-        tokenStore.clear()
-        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-          window.location.href = '/login'
-        }
+      tokenStore.clear()
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        window.location.href = '/login'
+      }
     }
     return Promise.reject(error)
   }

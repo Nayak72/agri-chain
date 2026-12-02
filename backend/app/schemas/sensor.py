@@ -6,12 +6,17 @@ from app.schemas.common import BaseSchema
 
 class SensorReadingBase(BaseModel):
     shipment_id: str
-    simulated_device_id: str
-    temperature: float
-    humidity: float
-    timestamp: datetime
+    simulation_id: Optional[str] = None
+    scenario: Optional[str] = None
+    sequence: Optional[int] = None
+    simulated_device_id: Optional[str] = None
+    produce_type: Optional[str] = None
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    timestamp: Optional[datetime] = None
     source: str = "SIMULATOR"
     is_simulated: bool = True
+    simulated_delay: Optional[bool] = None
     configured_temp_min: Optional[float] = None
     configured_temp_max: Optional[float] = None
     configured_humidity_min: Optional[float] = None
@@ -20,25 +25,28 @@ class SensorReadingBase(BaseModel):
 
 
 class SensorReadingResponse(BaseSchema, SensorReadingBase):
-    reading_id: str
-    created_at: datetime
+    reading_id: Optional[str] = None
+    created_at: Optional[datetime] = None
 
 
 class SensorAlertBase(BaseModel):
     shipment_id: str
-    reading_id: str
+    simulation_id: Optional[str] = None
+    reading_id: Optional[str] = None
     alert_type: str
     severity: str
-    observed_value: float
+    observed_value: Optional[float] = None
     configured_min: Optional[float] = None
     configured_max: Optional[float] = None
     status: str = "ACTIVE"
+    acknowledged_by: Optional[str] = None
+    acknowledged_at: Optional[datetime] = None
     corrective_action: Optional[str] = None
 
 
 class SensorAlertResponse(BaseSchema, SensorAlertBase):
-    alert_id: str
+    alert_id: Optional[str] = None
     resolved_by: Optional[str] = None
     resolved_at: Optional[datetime] = None
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None

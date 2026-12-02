@@ -110,11 +110,13 @@ async def test_shipment_cancellation_keeps_order_stock_reserved(monkeypatch):
     database = MagicMock()
     database.shipments.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
     database.shipments.find_one = AsyncMock(return_value={**shipment, "status": "CANCELLED"})
+    database.simulation_sessions.update_many = AsyncMock(return_value=MagicMock(modified_count=0))
     database.inventory_items.find_one = AsyncMock(return_value={"_id": inventory_id})
     database.inventory_items.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
     monkeypatch.setattr(shipment_workflow, "append_ledger_block", AsyncMock())
     await shipment_workflow.cancel_shipment(database, shipment, "user", "TRANSPORTER", session=object())
     database.inventory_items.update_one.assert_not_awaited()
+    database.simulation_sessions.update_many.assert_awaited_once()
 
 
 

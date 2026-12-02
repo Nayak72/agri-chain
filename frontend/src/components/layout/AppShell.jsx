@@ -1,5 +1,7 @@
 import React, { useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import RouteTransition from './RouteTransition'
+import PageErrorBoundary from '../common/PageErrorBoundary'
 import { Sidebar } from './Sidebar'
 import { Topbar } from './Topbar'
 import { MobileNav } from './MobileNav'
@@ -7,6 +9,7 @@ import { MobileNav } from './MobileNav'
 export default function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const { pathname } = useLocation()
 
   return (
     <div className="glass-shell min-h-screen w-full text-[#26312A] font-sans antialiased flex">
@@ -31,7 +34,9 @@ export default function AppShell() {
         <Topbar onOpenMobile={() => setMobileOpen(true)} />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-screen-2xl w-full mx-auto">
-          <RouteTransition />
+          <PageErrorBoundary resetKey={pathname}>
+            <RouteTransition />
+          </PageErrorBoundary>
         </main>
       </div>
     </div>

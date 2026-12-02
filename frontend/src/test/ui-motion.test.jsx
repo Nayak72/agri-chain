@@ -1,32 +1,133 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, Link } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import RouteTransition from '../components/layout/RouteTransition'
 import { Dialog, DialogContent, DialogTrigger, DialogTitle } from '../components/ui/dialog'
 import { MobileNav } from '../components/layout/MobileNav'
 import AuthContext from '../context/AuthContext'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/tabs'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete document.startViewTransition })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-function NavigationFixture() {
-  return <MemoryRouter initialEntries={['/first']}>
-    <Link to="/second">Next page</Link>
-    <Routes><Route element={<RouteTransition />}>
-      <Route path="/first" element={<h1>First page</h1>} />
-      <Route path="/second" element={<h1>Second page</h1>} />
-    </Route></Routes>
-  </MemoryRouter>
+function NavigationFixture({ initialEntries = ['/first'] }) {
+  return (
+    <MemoryRouter initialEntries={initialEntries}>
+      <Link to="/second">Next page</Link>
+      <Link to="/third">Third page</Link>
+      <Routes>
+        <Route element={<RouteTransition />}>
+          <Route path="/first" element={<h1>First page</h1>} />
+          <Route path="/second" element={<h1>Second page</h1>} />
+          <Route path="/third" element={<h1>Third page</h1>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>
+  )
 }
 
 describe('presentation lifecycle', () => {
-  it('still navigates if native snapshot creation throws', async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: false }))
-    document.startViewTransition = vi.fn(() => { throw new Error('Snapshot unavailable') })
+  it('renders route transitions across pathnames using stable CSS wrapper', async () => {
+    const { container } = render(<NavigationFixture />)
+    expect(container.querySelector('.route-content')).toBeInTheDocument()
+    expect(container.querySelector('.route-enter')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'First page' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Next page'))
+    expect(await screen.findByRole('heading', { name: 'Second page' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'First page' })).not.toBeInTheDocument()
+  })
+
+  it('does not remount the routed page when only query parameters change', () => {
+    const onMount = vi.fn()
+    const onUnmount = vi.fn()
+
+    function QueryPage() {
+      const [searchParams, setSearchParams] = useSearchParams()
+      const [localNote, setLocalNote] = useState('kept')
+
+      useEffect(() => {
+        onMount()
+        return () => onUnmount()
+      }, [])
+
+      return (
+        <div>
+          <span data-testid="shipment-param">{searchParams.get('shipmentId') || 'none'}</span>
+          <span data-testid="local-note">{localNote}</span>
+          <button type="button" onClick={() => setLocalNote('edited')}>Edit note</button>
+          <button type="button" onClick={() => setSearchParams({ shipmentId: 'SHIP-2' })}>Select SHIP-2</button>
+        </div>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/cold-chain?shipmentId=SHIP-1']}>
+        <Routes>
+          <Route element={<RouteTransition />}>
+            <Route path="/cold-chain" element={<QueryPage />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    )
+
+    expect(onMount).toHaveBeenCalledTimes(1)
+    expect(onUnmount).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Edit note'))
+    expect(screen.getByTestId('local-note')).toHaveTextContent('edited')
+
+    fireEvent.click(screen.getByText('Select SHIP-2'))
+    expect(screen.getByTestId('shipment-param')).toHaveTextContent('SHIP-2')
+    expect(screen.getByTestId('local-note')).toHaveTextContent('edited')
+    expect(onMount).toHaveBeenCalledTimes(1)
+    expect(onUnmount).not.toHaveBeenCalled()
+  })
+
+  it('supports browser back/forward history and rapid pathname transitions', async () => {
+    function Controls() {
+      const navigate = useNavigate()
+      return (
+        <div>
+          <button type="button" onClick={() => navigate('/second')}>Go second</button>
+          <button type="button" onClick={() => navigate('/third')}>Go third</button>
+          <button type="button" onClick={() => navigate(-1)}>Back</button>
+          <button type="button" onClick={() => navigate(1)}>Forward</button>
+        </div>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/first']}>
+        <Controls />
+        <Routes>
+          <Route element={<RouteTransition />}>
+            <Route path="/first" element={<h1>First page</h1>} />
+            <Route path="/second" element={<h1>Second page</h1>} />
+            <Route path="/third" element={<h1>Third page</h1>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    )
+
+    // Rapid sequential navigation must end on the latest destination.
+    fireEvent.click(screen.getByText('Go second'))
+    fireEvent.click(screen.getByText('Go third'))
+    expect(await screen.findByRole('heading', { name: 'Third page' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Second page' })).not.toBeInTheDocument()
+
+    // Back and forward history must render matching outlets.
+    fireEvent.click(screen.getByText('Back'))
+    expect(await screen.findByRole('heading', { name: 'Second page' })).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Forward'))
+    expect(await screen.findByRole('heading', { name: 'Third page' })).toBeInTheDocument()
+  })
+
+  it('navigates reliably when reduced motion is requested', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
     render(<NavigationFixture />)
     fireEvent.click(screen.getByText('Next page'))
     expect(await screen.findByRole('heading', { name: 'Second page' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'First page' })).not.toBeInTheDocument()
   })
 
   it('unlocks scrolling when an open drawer is resized to desktop', () => {
@@ -44,7 +145,6 @@ describe('presentation lifecycle', () => {
     fireEvent.click(screen.getByText('Open drawer'))
     expect(document.body.style.overflow).toBe('hidden')
     media.matches = true
-    // Dispatch through a DOM event so React's test utility flushes the update.
     window.addEventListener('resize', resize)
     fireEvent(window, new Event('resize'))
     window.removeEventListener('resize', resize)
@@ -72,34 +172,6 @@ describe('presentation lifecycle', () => {
     expect(receipts).toHaveFocus()
     fireEvent.keyDown(receipts, { key: 'Home' })
     expect(stock).toHaveFocus()
-  })
-
-  it('navigates when native view transitions are unavailable', async () => {
-    render(<NavigationFixture />)
-    fireEvent.click(screen.getByText('Next page'))
-    expect(await screen.findByRole('heading', { name: 'Second page' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'First page' })).not.toBeInTheDocument()
-  })
-
-  it('commits incoming content through native view transitions', async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: false }))
-    document.startViewTransition = vi.fn((update) => {
-      update()
-      return { ready: Promise.resolve(), skipTransition: vi.fn() }
-    })
-    render(<NavigationFixture />)
-    fireEvent.click(screen.getByText('Next page'))
-    expect(await screen.findByRole('heading', { name: 'Second page' })).toBeInTheDocument()
-    expect(document.startViewTransition).toHaveBeenCalledTimes(1)
-  })
-
-  it('skips native motion when reduced motion is requested', async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: true }))
-    document.startViewTransition = vi.fn()
-    render(<NavigationFixture />)
-    fireEvent.click(screen.getByText('Next page'))
-    expect(await screen.findByRole('heading', { name: 'Second page' })).toBeInTheDocument()
-    expect(document.startViewTransition).not.toHaveBeenCalled()
   })
 
   it('retains the dialog for exit motion, restores focus and unlocks scrolling', async () => {
