@@ -178,17 +178,43 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(vp)
-    const noOverlap = await page.evaluate(() => {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    if (vp.width === 1280 && process.env.SAVE_LAYOUT_SHOT) {
+      await page.screenshot({ path: process.env.SAVE_LAYOUT_SHOT })
+    }
+    const layoutCheck = await page.evaluate((viewportWidth) => {
       const sel = document.getElementById('cold-chain-shipment-select')
       const section = sel?.closest('section')
       const meta = section?.querySelector('a[href^="/shipments/"]')?.parentElement
-      if (!sel || !meta || sel.parentElement === meta) return false
+      if (!sel || !meta || sel.parentElement === meta) {
+        return { viewportWidth, error: 'missing-elements' }
+      }
       const a = sel.getBoundingClientRect()
       const b = meta.getBoundingClientRect()
-      const horizontalDocOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth
-      return !horizontalDocOverflow && (a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1)
+      const disjoint = a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1
+      const offending = Array.from(document.querySelectorAll('body *'))
+        .filter(el => !el.closest('.app-ambient'))
+        .map(el => {
+          const r = el.getBoundingClientRect()
+          return r.right > viewportWidth + 1 ? `${el.tagName}.${String(el.className).slice(0, 40)}:${Math.round(r.right)}` : null
+        })
+        .filter(Boolean)
+        .slice(0, 5)
+      return {
+        viewportWidth,
+        disjoint,
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        offending,
+      }
+    }, vp.width)
+    expect(layoutCheck).toEqual({
+      viewportWidth: vp.width,
+      disjoint: true,
+      scrollWidth: vp.width,
+      clientWidth: vp.width,
+      offending: [],
     })
-    expect(noOverlap).toBe(true)
   }
   await page.setViewportSize({ width: 1440, height: 1000 })
 

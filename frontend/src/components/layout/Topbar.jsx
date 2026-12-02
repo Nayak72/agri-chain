@@ -70,19 +70,19 @@ export function Topbar({ onOpenMobile }) {
   const pathParts = location.pathname.split('/').filter(Boolean)
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between glass-topbar border-b px-4 sm:px-6 lg:px-8 select-none">
+    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between gap-2 glass-topbar border-b px-4 sm:px-6 lg:px-8 select-none">
       {/* Left: Mobile hamburger & Breadcrumbs */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-1 items-center gap-3 min-w-0">
         <button
           onClick={onOpenMobile}
-          className="lg:hidden p-2 rounded-xl text-ink-secondary hover:bg-surface-muted hover:text-ink-primary transition-colors cursor-pointer"
+          className="lg:hidden shrink-0 p-2 rounded-xl text-ink-secondary hover:bg-surface-muted hover:text-ink-primary transition-colors cursor-pointer"
           aria-label="Open navigation menu"
         >
           <Menu className="h-5 w-5" />
         </button>
 
         {/* Dynamic Breadcrumbs */}
-        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs font-medium text-ink-secondary overflow-hidden">
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-ink-secondary overflow-hidden">
           <Link
             to="/dashboard"
             className="hover:text-forest transition-colors truncate hidden sm:inline"
