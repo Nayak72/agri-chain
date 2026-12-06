@@ -77,7 +77,7 @@ async def list_produce(
     category: Optional[ProduceCategory] = None,
     is_active: Optional[bool] = None,
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     q: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database)

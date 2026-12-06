@@ -10,10 +10,10 @@ export const sensorsApi = {
       timeout: SIMULATOR_READ_TIMEOUT_MS,
       ...config,
     }),
-  nextReading: (shipmentId, scenario = 'NORMAL', sessionId = null, config = {}) =>
+  nextReading: (shipmentId, scenario = 'NORMAL', sessionId = null, config = {}, operationId = crypto.randomUUID()) =>
     apiClient.post(
       `/sensors/shipments/${shipmentId}/simulation/next-reading`,
-      { scenario, session_id: sessionId },
+      { scenario, session_id: sessionId, operation_id: operationId },
       { timeout: SIMULATOR_MUTATION_TIMEOUT_MS, ...config }
     ),
   sessions: (shipmentId, config = {}) =>

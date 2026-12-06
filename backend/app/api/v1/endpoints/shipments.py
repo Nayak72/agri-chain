@@ -1,3 +1,4 @@
+from app.core.access import claim_operational_carrier
 import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Optional, List
@@ -17,9 +18,9 @@ from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
 from app.utils.mongo import add_text_search, to_mongo, resolve_doc
-from app.core.access import get_transporter_for_user, get_driver_for_user, assert_can_view_shipment, shipment_scope
+from app.core.access import assert_carrier_operational, carrier_operations_allowed, get_transporter_for_user, get_driver_for_user, assert_can_view_shipment, shipment_scope
 from app.services.shipment_workflow import transition_shipment, cancel_shipment
-from app.services.inventory_service import release_stock, kilograms_to_grams
+from app.services.inventory_service import release_stock, kilograms_to_grams, assert_not_expired
 from app.services.warehouse_capacity import lock_warehouse, check_capacity
 
 router = APIRouter()
@@ -56,14 +57,20 @@ class ShipmentPartialReturn(BaseModel):
     usable_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
     damaged_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
     rejected_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
+    recovered_quantity_kg: float = Field(0, ge=0, allow_inf_nan=False, multiple_of=0.001)
+    recovery_reason: Optional[str] = Field(None, max_length=1000)
+    missing_quantity_kg: Optional[float] = Field(None, ge=0, allow_inf_nan=False, multiple_of=0.001)
     condition: str = Field(..., min_length=1, max_length=1000)
     disposition_notes: Optional[str] = Field(None, max_length=1000)
     received_by: str = Field(..., min_length=1, max_length=200)
-    inspected_usable: bool = True
+    inspected_usable: bool = False
     model_config = ConfigDict(extra="forbid")
 
 
 class ShipmentResponse(BaseModel):
+    vehicle_registration: Optional[str] = None
+    driver_name: Optional[str] = None
+    active_alert_count: int = 0
     id: str
     shipment_id: str
     booking_id: str
@@ -95,13 +102,15 @@ class ShipmentResponse(BaseModel):
     returned_usable_quantity_kg: Optional[float] = None
     returned_damaged_quantity_kg: Optional[float] = None
     returned_rejected_quantity_kg: Optional[float] = None
+    recovered_quantity_kg: Optional[float] = None
+    recovery_reason: Optional[str] = None
     return_condition: Optional[str] = None
     return_disposition: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
 
-def _shipment_response(shipment, role):
+def _shipment_response(shipment, role, operational=True):
     doc = dict(shipment)
     status = doc["status"]
     operator = role in (UserRole.ADMIN, UserRole.DRIVER, UserRole.TRANSPORTER)
@@ -120,6 +129,8 @@ def _shipment_response(shipment, role):
             status in ("DELIVERY_REJECTED", "PARTIALLY_DELIVERED") or (status == "CANCELLED" and bool(doc.get("actual_dispatch_time")))
         ),
     }
+    if not operational:
+        doc["allowed_actions"] = dict.fromkeys(doc["allowed_actions"], False)
     arrival, expected = doc.get("actual_arrival_time"), doc.get("expected_arrival_time")
     if expected and not arrival and status in ("DRIVER_ASSIGNED", "LOADED", "DISPATCHED", "IN_TRANSIT"):
         arrival = datetime.now(expected.tzinfo)
@@ -184,7 +195,7 @@ async def create_shipment(
             raise ValidationError("Vehicle temperature capability does not cover the booking's required range")
 
     driver = await resolve_doc(db.drivers, shipment_data.driver_id, "Driver", business_key="driver_id")
-    if not driver.get("user_id"):
+    if not ObjectId.is_valid(driver.get("user_id")):
         raise ValidationError("An administrator must link the driver login before assignment")
     if driver.get("transporter_id") != t_id and current_user["role"] != UserRole.ADMIN:
         raise ForbiddenError("Driver does not belong to this transporter")
@@ -226,6 +237,7 @@ async def create_shipment(
     }
 
     async def _transaction(session):
+        await claim_operational_carrier(db, t_id, session)
         # Serialize shipment creation with cancellation of the same order.
         order_claim = await db.purchase_orders.update_one(
             {"_id": po["_id"], "status": "ACCEPTED", "accepted_quantity_kg": po["accepted_quantity_kg"]},
@@ -233,6 +245,11 @@ async def create_shipment(
         )
         if order_claim.matched_count == 0:
             raise ConflictError("Purchase order is no longer accepted")
+        booking_claim = await db.freight_bookings.update_one(
+            {"_id": booking["_id"], "status": "CONFIRMED", "accepted_quotation_id": str(quotation["_id"])},
+            {"$set": {"updated_at": now}}, session=session)
+        if not booking_claim.matched_count:
+            raise ConflictError("Freight booking changed before shipment creation")
         if await db.shipments.find_one({
             "purchase_order_id": str(po["_id"]), "status": "CANCELLED",
             "actual_dispatch_time": {"$ne": None}, "return_received_at": None,
@@ -252,9 +269,16 @@ async def create_shipment(
         if vehicle_lock.matched_count == 0:
             raise ConflictError("Vehicle is no longer available")
 
+        # Serialize assignment with administrative changes to the login account.
+        driver_user_claim = await db.users.update_one(
+            {"_id": ObjectId(driver["user_id"]), "role": UserRole.DRIVER.value,
+             "is_active": True, "is_approved": True},
+            {"$set": {"updated_at": now}}, session=session)
+        if not driver_user_claim.matched_count:
+            raise ConflictError("Driver account must be active and approved")
         # Lock driver
         driver_lock = await db.drivers.update_one(
-            {"_id": driver["_id"], "status": "AVAILABLE"},
+            {"_id": driver["_id"], "status": "AVAILABLE", "user_id": driver["user_id"], "transporter_id": t_id},
             {"$set": {"status": "ASSIGNED", "current_assignment": str(result.inserted_id), "updated_at": now}},
             session=session
         )
@@ -299,7 +323,7 @@ async def create_shipment(
 @router.get("", response_model=List[ShipmentResponse])
 async def list_shipments(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: Optional[ShipmentStatus] = None,
     transporter_id: Optional[str] = None,
     driver_id: Optional[str] = None,
@@ -323,7 +347,11 @@ async def list_shipments(
         add_text_search(query, q, 'shipment_id', 'pickup_city', 'destination_city')
 
     shipments = await db.shipments.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    return [to_response(ShipmentResponse, _shipment_response(s, current_user["role"])) for s in shipments]
+    if status == ShipmentStatus.OUT_FOR_DELIVERY and current_user["role"] == UserRole.BUYER:
+        for shipment in shipments:
+            shipment["active_alert_count"] = await db.sensor_alerts.count_documents({"shipment_id": str(shipment["_id"]), "status": "ACTIVE"})
+    operational = await carrier_operations_allowed(db, current_user) if shipments else True
+    return [to_response(ShipmentResponse, _shipment_response(s, current_user["role"], operational)) for s in shipments]
 
 
 @router.get("/{shipment_id}", response_model=ShipmentResponse)
@@ -334,7 +362,14 @@ async def get_shipment(
 ):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
-    return to_response(ShipmentResponse, _shipment_response(shipment, current_user["role"]))
+    for key, collection, field, label in (
+        ("vehicle_id", db.vehicles, "registration_number", "vehicle_registration"),
+        ("driver_id", db.drivers, "name", "driver_name"),
+    ):
+        if ObjectId.is_valid(shipment.get(key)):
+            asset = await collection.find_one({"_id": ObjectId(shipment[key])}, {field: 1})
+            shipment[label] = asset.get(field) if asset else None
+    return to_response(ShipmentResponse, _shipment_response(shipment, current_user["role"], await carrier_operations_allowed(db, current_user)))
 
 
 @router.post("/{shipment_id}/load", response_model=ShipmentResponse)
@@ -349,6 +384,7 @@ async def load_shipment(
 
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     cur_status = shipment.get("status")
     if hasattr(cur_status, "value"):
@@ -372,6 +408,9 @@ async def load_shipment(
             raise ValidationError("Batch quantities must equal loaded weight")
     now = datetime.now(timezone.utc)
     async def _transaction(session):
+        for batch_id in shipment.get("batch_ids", []):
+            batch = await resolve_doc(db.produce_batches, batch_id, "Batch", business_key="batch_id", session=session)
+            assert_not_expired(batch)
         # The current model permits one accepted order and one batch per shipment.
         # Release an unshipped part of that order at loading, atomically with the
         # status transition. Never infer an allocation for older incomplete data.
@@ -444,6 +483,7 @@ async def dispatch_shipment(
 
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     now = datetime.now(timezone.utc)
     quote = await resolve_doc(db.freight_quotations, shipment["accepted_quotation_id"], "Quotation", business_key="quotation_id")
@@ -494,6 +534,7 @@ async def start_transit(
 
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     async def _transaction(session):
         updated = await transition_shipment(
@@ -518,6 +559,7 @@ async def arrive_at_destination(
 
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     async def _transaction(session):
         updated = await transition_shipment(
@@ -543,6 +585,7 @@ async def set_out_for_delivery(
 
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     async def _transaction(session):
         updated = await transition_shipment(
@@ -568,6 +611,7 @@ async def cancel_shipment_endpoint(
 
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     async def _transaction(session):
         updated = await cancel_shipment(
@@ -653,11 +697,9 @@ async def receive_partial_shipment_return(
         Decimal(str(data.damaged_quantity_kg)) +
         Decimal(str(data.rejected_quantity_kg))
     )
-    if total_returned_parts <= 0:
-        raise ValidationError("Total returned quantity must be greater than zero")
+    if total_returned_parts <= 0 and not data.missing_quantity_kg:
+        raise ValidationError("Total returned or missing quantity must be greater than zero")
 
-    if data.usable_quantity_kg > 0 and not data.inspected_usable:
-        raise ValidationError("Usable goods must pass physical inspection before being accepted as usable stock")
 
     status = shipment.get("status")
     allowed_statuses = ("CANCELLED", "DELIVERY_REJECTED", "PARTIALLY_DELIVERED")
@@ -670,6 +712,7 @@ async def receive_partial_shipment_return(
     if loaded_weight is None:
         raise ConflictError("Shipment has no verified loaded weight")
 
+    previously_missing = Decimal("0")
     if status in ("CANCELLED", "DELIVERY_REJECTED"):
         eligible_max = Decimal(str(loaded_weight))
     else:
@@ -678,12 +721,28 @@ async def receive_partial_shipment_return(
             raise ConflictError("Delivery inspection is required to reconcile this return")
         delivered = Decimal(str(report.get("delivered_quantity_kg", 0.0))) if report else Decimal("0")
         eligible_max = Decimal(str(loaded_weight)) - delivered
+        previously_missing = Decimal(str(report.get("missing_quantity_kg", 0)))
 
+    if not data.condition.strip() or not data.received_by.strip():
+        raise ValidationError("Condition and receiver are required")
     if total_returned_parts > eligible_max:
         raise ValidationError(f"Total returned quantity ({total_returned_parts}kg) cannot exceed eligible dispatched quantity ({eligible_max}kg)")
 
     if shipment.get("return_received_at") is not None:
         raise ConflictError("Return has already been received for this shipment")
+
+    if data.usable_quantity_kg > 0 and not data.inspected_usable:
+        raise ValidationError("Usable goods must pass physical inspection before being accepted as usable stock")
+
+    recovered = Decimal(str(data.recovered_quantity_kg))
+    if recovered > min(previously_missing, total_returned_parts):
+        raise ValidationError("Recovered quantity exceeds missing or physically returned cargo")
+    if recovered and not (data.recovery_reason or "").strip():
+        raise ValidationError("Explain how the missing cargo was recovered")
+    remaining_missing = previously_missing - recovered
+    missing = remaining_missing if data.missing_quantity_kg is None else Decimal(str(data.missing_quantity_kg))
+    if missing < remaining_missing or total_returned_parts + missing != eligible_max:
+        raise ValidationError("Account for all eligible cargo and explicitly document any recovery")
 
     now = datetime.now(timezone.utc)
 
@@ -706,7 +765,8 @@ async def receive_partial_shipment_return(
             cold_storage = bool(warehouse.get("has_refrigeration"))
 
         total_ret_float = float(total_returned_parts)
-        await check_capacity(db, inventory.get("warehouse_id"), total_ret_float, cold_storage, session)
+        if total_ret_float:
+            await check_capacity(db, inventory.get("warehouse_id"), total_ret_float, cold_storage, session)
 
         claim = await db.shipments.update_one(
             {"_id": shipment["_id"], "return_received_at": None},
@@ -718,6 +778,8 @@ async def receive_partial_shipment_return(
                 "returned_usable_quantity_kg": data.usable_quantity_kg,
                 "returned_damaged_quantity_kg": data.damaged_quantity_kg,
                 "returned_rejected_quantity_kg": data.rejected_quantity_kg,
+                "recovered_quantity_kg": data.recovered_quantity_kg,
+                "recovery_reason": (data.recovery_reason or "").strip() or None,
                 "return_condition": data.condition.strip(),
                 "return_disposition": data.disposition_notes.strip() if data.disposition_notes else None,
                 "updated_at": now
@@ -728,11 +790,12 @@ async def receive_partial_shipment_return(
 
         # 1. Usable quantity handling
         if data.usable_quantity_kg > 0:
-            if order.get("status") in ("CANCELLED", "FAILED", "FULFILLED"):
+            if order.get("status") in ("CANCELLED", "FAILED", "FULFILLED", "PARTIALLY_FULFILLED"):
                 await release_stock(db, inv_id, data.usable_quantity_kg, session)
                 inv_fresh = await db.inventory_items.find_one({"_id": ObjectId(inv_id)}, session=session)
                 prev_avail = inventory["available_kg"]
                 new_avail = inv_fresh["available_kg"]
+                inventory = inv_fresh
                 mov_type = "RETURN_RECEIPT_USABLE"
             else:
                 prev_avail = inventory["available_kg"]
@@ -807,7 +870,10 @@ async def receive_partial_shipment_return(
             event_summary=f"Shipment return received ({total_ret_float}kg: usable={data.usable_quantity_kg}kg, damaged={data.damaged_quantity_kg}kg, rejected={data.rejected_quantity_kg}kg)",
             payload={
                 "quantity_kg": total_ret_float,
-                "unreturned_kg": float(eligible_max - total_returned_parts),
+                "unreturned_kg": float(missing),
+                "recovered_kg": float(recovered),
+                "recovery_reason": data.recovery_reason,
+                "received_by": data.received_by.strip(),
                 "usable_kg": data.usable_quantity_kg,
                 "damaged_kg": data.damaged_quantity_kg,
                 "rejected_kg": data.rejected_quantity_kg,

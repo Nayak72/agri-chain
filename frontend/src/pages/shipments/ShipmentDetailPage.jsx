@@ -54,6 +54,9 @@ export default function ShipmentDetailPage() {
   const [returnInspected, setReturnInspected] = useState(false)
   const [requestedReturnMode, setReturnMode] = useState('full')
   const [partialUsable, setPartialUsable] = useState('')
+  const [recovered, setRecovered] = useState('')
+  const [recoveryReason, setRecoveryReason] = useState('')
+  const [partialMissing, setPartialMissing] = useState('')
   const [partialDamaged, setPartialDamaged] = useState('0')
   const [partialRejected, setPartialRejected] = useState('0')
   const [partialDisposition, setPartialDisposition] = useState('')
@@ -164,6 +167,9 @@ export default function ShipmentDetailPage() {
       usable_quantity_kg: parseFloat(partialUsable) || 0,
       damaged_quantity_kg: parseFloat(partialDamaged) || 0,
       rejected_quantity_kg: parseFloat(partialRejected) || 0,
+      recovered_quantity_kg: Number(recovered),
+      recovery_reason: recoveryReason.trim() || null,
+      missing_quantity_kg: partialMissing === '' ? null : Number(partialMissing),
       condition: returnCondition.trim(),
       disposition_notes: partialDisposition.trim() || undefined,
       received_by: returnReceivedBy.trim() || (user?.full_name || 'Warehouse Operator'),
@@ -401,6 +407,8 @@ export default function ShipmentDetailPage() {
                 <div className="p-2 rounded bg-white border border-stone-200">Damaged: <strong>{formatWeight(shipment.returned_damaged_quantity_kg ?? 0)}</strong></div>
                 <div className="p-2 rounded bg-white border border-stone-200">Rejected (Disposed): <strong>{formatWeight(shipment.returned_rejected_quantity_kg ?? 0)}</strong></div>
               </div>
+              {shipment.unreturned_quantity_kg > 0 && <p>Missing or unrecoverable: {formatWeight(shipment.unreturned_quantity_kg)}</p>}
+              {shipment.recovered_quantity_kg > 0 && <p>Recovered from previously missing cargo: {formatWeight(shipment.recovered_quantity_kg)}. {shipment.recovery_reason}</p>}
               <p className="text-xs pt-1">Condition: <span className="font-mono">{shipment.return_condition}</span></p>
               {shipment.return_disposition && <p className="text-xs">Disposition: <span className="font-mono">{shipment.return_disposition}</span></p>}
               <p className="text-xs text-stone-500">Receiver: {shipment.return_received_by}</p>
@@ -445,7 +453,7 @@ export default function ShipmentDetailPage() {
                   const usable = parseFloat(partialUsable) || 0
                   const damaged = parseFloat(partialDamaged) || 0
                   const rejected = parseFloat(partialRejected) || 0
-                  if (usable + damaged + rejected <= 0) {
+                  if (usable + damaged + rejected <= 0 && !(Number(partialMissing) > 0)) {
                     setActionError('Total return weight must be greater than zero')
                     return
                   }
@@ -467,6 +475,11 @@ export default function ShipmentDetailPage() {
                       <input className="glass-control border rounded-xl p-2 w-full mt-1 text-sm font-sans" type="number" step="0.001" min="0" value={partialRejected} onChange={e => setPartialRejected(e.target.value)} placeholder="0.000" />
                     </label>
                   </div>
+                  {shipment.status === 'PARTIALLY_DELIVERED' && <>
+                    <label className="block text-xs">Previously missing cargo recovered (kg, included in graded totals)<input className="glass-control w-full" type="number" min="0" step="0.001" value={recovered} onChange={e => setRecovered(e.target.value)} /></label>
+                    {Number(recovered) > 0 && <label className="block text-xs">Recovery explanation<input required maxLength={1000} className="glass-control w-full" value={recoveryReason} onChange={e => setRecoveryReason(e.target.value)} /></label>}
+                  </>}
+                  <label className="block text-xs">Missing or unrecoverable (kg)<input className="glass-control border rounded-xl p-2 w-full mt-1" type="number" min="0" step="0.001" value={partialMissing} onChange={e => setPartialMissing(e.target.value)} /></label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="block text-sm">Condition description
                       <input className="glass-control border rounded-xl p-2 w-full mt-1" value={returnCondition} onChange={event => setReturnCondition(event.target.value)} maxLength={500} required placeholder="Physical inspection findings" />
@@ -600,11 +613,11 @@ export default function ShipmentDetailPage() {
             <div className="space-y-3 font-mono text-xs">
               <div className="p-3.5 rounded-xl glass-inset border border-stone-200">
                 <span className="text-[10px] text-stone-500 uppercase block font-sans">Fleet Vehicle</span>
-                <span className="text-stone-900 font-bold text-sm">{shipment.vehicle_id || 'Not assigned'}</span>
+                <span className="text-stone-900 font-bold text-sm">{shipment.vehicle_registration || 'Unavailable'}</span>
               </div>
               <div className="p-3.5 rounded-xl glass-inset border border-stone-200">
                 <span className="text-[10px] text-stone-500 uppercase block font-sans">Commercial Driver</span>
-                <span className="text-stone-900 font-bold text-sm">{shipment.driver_id || 'Not assigned'}</span>
+                <span className="text-stone-900 font-bold text-sm">{shipment.driver_name || 'Unavailable'}</span>
               </div>
               <div className="p-3.5 rounded-xl glass-inset border border-stone-200">
                 <span className="text-[10px] text-stone-500 uppercase block font-sans">Planned cargo weight</span>

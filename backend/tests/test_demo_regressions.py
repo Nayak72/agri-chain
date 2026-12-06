@@ -12,18 +12,26 @@ from app.core.exceptions import ValidationError, ForbiddenError
 from scripts.seed_demo import ensure, validate_demo_target
 
 @pytest.mark.asyncio
-async def test_farmer_cannot_assign_farm_to_another_user():
+async def test_farmer_cannot_assign_farm_to_another_user(monkeypatch):
+    owner = str(ObjectId())
+    monkeypatch.setattr(farms, "append_ledger_block", AsyncMock())
+    monkeypatch.setattr(farms, "run_in_txn", lambda callback: callback(object()))
     db = MagicMock()
     db.farms.find_one = AsyncMock(return_value=None)
     db.farms.insert_one = AsyncMock(return_value=SimpleNamespace(inserted_id=ObjectId()))
-    result = await farms.create_farm(farms.FarmCreate(name='Demo', city='Nashik', state='MH', pincode='422001', farmer_id=str(ObjectId())), {'sub': 'owner', 'role': 'FARMER'}, db)
-    assert result.farmer_id == 'owner'
+    db.users.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+    result = await farms.create_farm(farms.FarmCreate(name='Demo', city='Nashik', state='MH', pincode='422001', farmer_id=str(ObjectId())), {'sub': owner, 'role': 'FARMER'}, db)
+    assert result.farmer_id == owner
+    assert db.users.update_one.await_args.args[0]['_id'] == ObjectId(owner)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('eligible', [True, False])
-async def test_admin_farm_owner_must_be_active(eligible):
+async def test_admin_farm_owner_must_be_active(eligible, monkeypatch):
+    monkeypatch.setattr(farms, "append_ledger_block", AsyncMock())
+    monkeypatch.setattr(farms, "run_in_txn", lambda callback: callback(object()))
     db = MagicMock()
     owner = ObjectId()
+    db.users.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=int(eligible)))
     db.users.find_one = AsyncMock(return_value={'_id': owner, 'role': 'FARMER', 'is_active': eligible, 'is_approved': True})
     db.farms.find_one = AsyncMock(return_value=None)
     db.farms.insert_one = AsyncMock(return_value=SimpleNamespace(inserted_id=ObjectId()))

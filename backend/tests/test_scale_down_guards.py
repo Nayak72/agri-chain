@@ -140,6 +140,7 @@ async def test_short_load_keeps_stock_reserved(monkeypatch):
     database.purchase_orders.find_one = AsyncMock(return_value=po)
     database.purchase_orders.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
     database.inventory_items.find_one = AsyncMock(return_value=inv)
+    database.produce_batches.find_one = AsyncMock(return_value={"batch_id": "batch"})
     database.inventory_items.update_one = AsyncMock(return_value=MagicMock(modified_count=1))
     database.inventory_movements.insert_one = AsyncMock()
     database.shipment_items.update_one = AsyncMock(return_value=MagicMock(matched_count=1))

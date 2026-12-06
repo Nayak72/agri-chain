@@ -9,8 +9,9 @@ from bson import ObjectId
 
 from app.db.mongodb import get_database
 from app.core.permissions import get_current_user
-from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError
-from app.core.constants import ProduceType, QualityGrade, PackagingType, BatchStatus, UserRole, LedgerEventType
+from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
+from app.core.constants import PRODUCE_HANDLING_PROFILES, ProduceType, QualityGrade, PackagingType, BatchStatus, UserRole, LedgerEventType
+from app.services.inventory_service import effective_inventory_status
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
@@ -42,8 +43,15 @@ async def _assert_batch_access(db, user, batch):
 
 async def _with_stock(db, batch):
     result = dict(batch)
+    profile = PRODUCE_HANDLING_PROFILES.get(batch.get("produce_type"), {})
+    result["requires_cold_storage"] = bool(batch.get("requires_cold_storage") or profile.get("max_temp_c", 25) <= 10)
     rows = await db.inventory_items.find({"batch_id": str(batch["_id"])}).to_list(100)
-    result["available_kg"] = sum(float(row.get("available_kg", 0)) for row in rows)
+    result["available_kg"] = sum(
+        float(row.get("available_kg", 0)) for row in rows
+        if effective_inventory_status(row) == "AVAILABLE"
+        and effective_inventory_status({"estimated_shelf_life_end": batch.get("estimated_shelf_life_end"),
+                                       "available_kg": row.get("available_kg", 0)}) == "AVAILABLE"
+    )
     return result
 
 
@@ -73,6 +81,7 @@ class BatchUpdate(BaseModel):
 
 
 class BatchResponse(BaseModel):
+    requires_cold_storage: bool = False
     id: str
     batch_id: str
     produce_type: ProduceType
@@ -160,7 +169,7 @@ async def create_batch(
 @router.get("", response_model=List[BatchResponse])
 async def list_batches(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     produce_type: Optional[ProduceType] = None,
     status: Optional[BatchStatus] = None,
     farm_id: Optional[str] = None,
@@ -234,14 +243,25 @@ async def update_batch(
     if not update_data:
         raise ValidationError("No valid fields to update")
     
+    if any(value is None for value in update_data.values()):
+        raise ValidationError("Batch attributes cannot be null")
+
     now = datetime.now(timezone.utc)
     update_data["updated_at"] = now
-    
-    await db.produce_batches.update_one(
-        {"_id": batch["_id"]},
-        {"$set": to_mongo(update_data)}
-    )
-    
+
+    async def transaction(session):
+        claim = await db.produce_batches.update_one(
+            {"_id": batch["_id"], "status": {"$in": ["CREATED", "HARVESTED"]}},
+            {"$set": to_mongo(update_data)}, session=session
+        )
+
+        if not claim.matched_count:
+            raise ConflictError("Inspected batches cannot be modified")
+        await append_ledger_block(db, event_type=LedgerEventType.PRODUCE_BATCH_UPDATED, entity_type="PRODUCE_BATCH",
+            entity_id=str(batch["_id"]), actor_id=current_user["sub"], actor_role=current_user["role"],
+            event_summary="Produce Batch updated", payload={"fields": sorted(update_data.keys() - {"updated_at"})}, session=session)
+
+    await run_in_txn(transaction)
     updated = await db.produce_batches.find_one({"_id": batch["_id"]})
     return to_response(BatchResponse, updated)
 

@@ -399,11 +399,13 @@ async def get_quality_analytics(
     # Calculate actual dispatched weight from shipments
     shipment_weight_pipeline = [
         {"$match": {**query, "status": {"$in": [ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED, ShipmentStatus.DELIVERY_REJECTED]}}},
-        {"$group": {"_id": None, "total_weight": {"$sum": {"$ifNull": ["$loaded_weight_kg", 0]}}}}
+        {"$group": {"_id": None, "total_weight": {"$sum": {"$ifNull": ["$loaded_weight_kg", 0]}}, "recovered": {"$sum": "$recovered_quantity_kg"}}}
     ]
     weight_res = await db.shipments.aggregate(shipment_weight_pipeline).to_list(1)
     total_dispatched_kg = float(weight_res[0]["total_weight"]) if weight_res and weight_res[0].get("total_weight") else 0.0
     
+    recovered_qty = float(weight_res[0].get("recovered", 0)) if weight_res else 0
+
     # Calculate delivery breakdown
     delivery_pipeline = [
         {"$match": related_query},
@@ -450,7 +452,9 @@ async def get_quality_analytics(
         "accepted_quantity_kg": round(accepted_qty, 2),
         "damaged_quantity_kg": round(damaged_qty, 2),
         "rejected_quantity_kg": round(rejected_qty, 2),
-        "missing_quantity_kg": round(missing_qty, 2),
+        "original_missing_quantity_kg": round(missing_qty, 3),
+        "recovered_quantity_kg": recovered_qty,
+        "missing_quantity_kg": round(max(0, missing_qty - recovered_qty), 3),
         "damage_rate_percentage": round(damage_rate, 2),
         "rejection_rate_percentage": round(rejection_rate, 2),
         "cold_chain_compliance_percentage": round(compliance, 2) if compliance is not None else None,

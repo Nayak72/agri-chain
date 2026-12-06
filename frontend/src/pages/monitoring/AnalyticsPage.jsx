@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, useRef } from 'react'
 import {
   TrendingUp,
   Truck,
@@ -50,7 +50,11 @@ export default function AnalyticsPage() {
   const { user } = useAuth()
   const showFleet = ['ADMIN', 'TRANSPORTER'].includes(user?.role)
   const showFreight = showFleet || ['BUYER', 'FARMER'].includes(user?.role)
+  const pending = useRef(null)
   const fetchAllAnalytics = async () => {
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
     setLoading(true)
     setError(null)
     const sections = [
@@ -62,17 +66,23 @@ export default function AnalyticsPage() {
     if (showFleet) sections.push(['Fleet', analyticsApi.fleet, setFleetData])
     const failures = await Promise.all(sections.map(async ([name, fetch, setData]) => {
       try {
-        setData((await fetch()).data)
+        const response = await fetch({ signal: controller.signal })
+        if (!controller.signal.aborted) setData(response.data)
       } catch (err) {
+        if (controller.signal.aborted) return
         setData(null)
         return err.response?.status === 403 ? `${name} access restricted.` : `Unable to load ${name.toLowerCase()} analytics.`
       }
     }))
+    if (controller.signal.aborted) return
     setError(failures.filter(Boolean).join(' '))
     setLoading(false)
   }
 
-  useEffect(() => { fetchAllAnalytics() }, [user?.id, user?.role])
+  useEffect(() => {
+    fetchAllAnalytics()
+    return () => pending.current?.abort()
+  }, [user?.id, user?.role])
 
   // Prepare chart datasets
   const fleetDistribution = useMemo(() => fleetData ? [

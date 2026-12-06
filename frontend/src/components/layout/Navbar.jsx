@@ -132,9 +132,13 @@ export default function Navbar() {
 
   const handleLogout = async () => {
     setIsLoggingOut(true)
-    await logout()
-    setIsLoggingOut(false)
-    navigate('/login')
+    const pending = logout()
+    navigate('/login', { replace: true })
+    try {
+      await pending
+    } finally {
+      setIsLoggingOut(false)
+    }
   }
 
   const roleNorm = normalizeRole(user?.role)

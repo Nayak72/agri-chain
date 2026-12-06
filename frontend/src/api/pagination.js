@@ -46,8 +46,9 @@ export async function listRecords(path, params = {}, config = {}) {
     return apiClient.get(path, { ...requestConfig, signal, params })
   }
 
+  if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 50) throw new Error("Request individual pages for larger result sets")
   const requestedSize = Number(params?.page_size)
-  const pageSize = Number.isFinite(requestedSize) && requestedSize > 0 ? requestedSize : 100
+  const pageSize = Number.isFinite(requestedSize) && requestedSize > 0 ? Math.min(100, Math.floor(requestedSize)) : 100
   const records = []
   let previousSignature = null
 
@@ -80,6 +81,7 @@ export async function listRecords(path, params = {}, config = {}) {
     }
     previousSignature = signature
 
+    if (items.length > pageSize) throw new Error("Response exceeds requested page size")
     records.push(...items)
 
     const reachedTotal = total !== null && records.length >= total

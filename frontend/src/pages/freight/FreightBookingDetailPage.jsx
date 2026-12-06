@@ -114,9 +114,11 @@ export default function FreightBookingDetailPage() {
             </div>
 
             <div className="flex gap-3">
-              {isBuyerOrFarmer && isOpen && <Button disabled={cancelBooking.isPending} onClick={() => { if (window.confirm('Cancel this freight booking and its submitted quotations?')) cancelBooking.mutate() }}>Cancel booking</Button>}
+              {isBuyerOrFarmer && (booking.can_cancel ?? (isOpen || booking.status === 'CONFIRMED')) && <Button disabled={cancelBooking.isPending} onClick={() => { if (window.confirm('Cancel this freight booking and its submitted quotations?')) cancelBooking.mutate() }}>Cancel booking</Button>}
               {isTransporter && isOpen && quotes.some(q => ['SUBMITTED', 'ACCEPTED'].includes(q.status)) && <span>Quotation already submitted</span>}
-              {isTransporter && booking.status === 'CONFIRMED' && <Button onClick={() => navigate('/shipments/new', { state: { bookingId: bookingKey } })}>Create Shipment</Button>}
+              {isTransporter && booking.existing_shipment_id && <Button onClick={() => navigate(`/shipments/${booking.existing_shipment_id}`)}>View Existing Shipment</Button>}
+              {isTransporter && booking.shipment_creation_reason && <span>{booking.shipment_creation_reason}</span>}
+              {isTransporter && booking.can_create_shipment && <Button onClick={() => navigate('/shipments/new', { state: { bookingId: bookingKey } })}>Create Shipment</Button>}
               {isTransporter && isOpen && !quotesError && !quotesLoading && !quotes.some(q => ['SUBMITTED', 'ACCEPTED'].includes(q.status)) && (
                 <Button
                   variant="primary"

@@ -21,7 +21,7 @@ class BatchCreate(BatchBase):
 class BatchUpdate(BaseModel):
     quality_grade: Optional[str] = None
     packaging_type: Optional[str] = None
-    status: Optional[str] = None
+    model_config = {"extra": "forbid"}
 
 
 class BatchResponse(BaseSchema, BatchBase):

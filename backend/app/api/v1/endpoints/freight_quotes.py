@@ -1,3 +1,4 @@
+from app.core.access import claim_operational_carrier
 import uuid
 from typing import Optional, List
 from datetime import datetime, date, timezone, timedelta
@@ -122,6 +123,7 @@ async def create_freight_quotation(
     }
     
     async def _transaction(session):
+        await claim_operational_carrier(db, t_id, session)
         claim = await db.freight_bookings.update_one(
             {"_id": booking["_id"], "updated_at": booking.get("updated_at"), "status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED"]}},
             {"$set": {"status": "QUOTED", "updated_at": now}}, session=session)
@@ -132,6 +134,10 @@ async def create_freight_quotation(
             raise ConflictError("An active quotation already exists for your company")
         result = await db.freight_quotations.insert_one(to_mongo(quotation_doc), session=session)
         quotation_doc["_id"] = result.inserted_id
+        await append_ledger_block(db, event_type=LedgerEventType.FREIGHT_QUOTATION_SUBMITTED,
+            entity_type="FREIGHT_QUOTATION", entity_id=str(result.inserted_id), actor_id=current_user["sub"],
+            actor_role=current_user["role"], event_summary="Freight quotation submitted",
+            payload={"booking_id": quotation_doc["booking_id"]}, session=session)
         
         await db.freight_bookings.update_one(
             {"_id": booking["_id"]},
@@ -146,7 +152,7 @@ async def create_freight_quotation(
 @router.get("", response_model=List[FreightQuotationResponse])
 async def list_freight_quotations(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     booking_id: Optional[str] = None,
     status: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
@@ -248,6 +254,7 @@ async def accept_freight_quotation(
         carrier = await db.transporters.find_one({"_id": ObjectId(quotation["transporter_id"])}, session=session)
         if not carrier or carrier.get("approval_status") != "APPROVED" or not carrier.get("is_active", True):
             raise ValidationError("Quoted transporter is no longer active and approved")
+        await claim_operational_carrier(db, quotation["transporter_id"], session)
         await db.freight_quotations.update_one(
             {"_id": qid},
             {"$set": {"status": "ACCEPTED", "updated_at": now}},

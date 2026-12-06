@@ -1,3 +1,4 @@
+from app.core.access import claim_operational_user
 import uuid
 from decimal import Decimal
 from datetime import datetime, date, timezone
@@ -16,7 +17,7 @@ from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
 from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.core.access import get_warehouses_for_user
-from app.services.inventory_service import reserve_stock, release_stock
+from app.services.inventory_service import reserve_stock, release_stock, assert_not_expired, effective_inventory_status
 
 router = APIRouter()
 
@@ -33,6 +34,7 @@ class PurchaseOrderCreate(BaseModel):
 
 
 class PurchaseOrderResponse(BaseModel):
+    cancellation_blocker: Optional[str] = None
     id: str
     order_id: str
     buyer_id: str
@@ -96,10 +98,11 @@ async def create_purchase_order(
     
     if not seller.get("is_active", True) or not seller.get("is_approved", True):
         raise ValidationError("Seller must be active and approved")
+    assert_not_expired(batch)
     if batch.get("status") != "AT_WAREHOUSE":
         raise ValidationError("Batch must be received at a warehouse before ordering")
     stock = await db.inventory_items.find({"batch_id": str(batch["_id"])}).to_list(None)
-    available = sum(Decimal(str(row.get("available_kg", 0))) for row in stock)
+    available = sum(Decimal(str(row.get("available_kg", 0))) for row in stock if effective_inventory_status(row) == "AVAILABLE")
     if Decimal(str(order_data.requested_quantity_kg)) > available:
         raise ValidationError("Requested quantity exceeds available warehouse stock")
 
@@ -129,6 +132,8 @@ async def create_purchase_order(
     }
     
     async def _transaction(session):
+        await claim_operational_user(db, buyer_id, ["BUYER"], session)
+        await claim_operational_user(db, seller_id, ["FARMER", "ADMIN"], session)
         result = await db.purchase_orders.insert_one(to_mongo(order_doc), session=session)
         order_doc["_id"] = result.inserted_id
         await append_ledger_block(
@@ -149,7 +154,7 @@ async def create_purchase_order(
 @router.get("", response_model=List[PurchaseOrderResponse])
 async def list_purchase_orders(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: Optional[PurchaseOrderStatus] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
@@ -200,6 +205,14 @@ async def get_purchase_order(
     elif role not in (UserRole.ADMIN, UserRole.BUYER, UserRole.FARMER):
         raise ForbiddenError("Not authorized to view this purchase order")
     
+    if order["status"] == "ACCEPTED":
+        related = {"purchase_order_id": str(order["_id"])}
+        if await db.shipments.find_one({**related, "status": {"$ne": "CANCELLED"}}):
+            order["cancellation_blocker"] = "Cancel the shipment before cancelling this order."
+        elif await db.shipments.find_one({**related, "return_received_at": None, "$or": [
+            {"actual_dispatch_time": {"$ne": None}}, {"status_history.status": {"$in": ["DISPATCHED", "IN_TRANSIT"]}}
+        ]}):
+            order["cancellation_blocker"] = "Record the warehouse return before cancelling this order."
     return to_response(PurchaseOrderResponse, order)
 
 
@@ -234,6 +247,7 @@ async def accept_purchase_order(
         if claim.matched_count == 0:
             raise ConflictError("Order was already processed")
         batch = await resolve_doc(db.produce_batches, batch_id, "Batch", session=session)
+        assert_not_expired(batch)
         if batch.get("status") != "AT_WAREHOUSE":
             raise ValidationError("Batch has no accepted warehouse receipt")
         inv = await db.inventory_items.find_one({"batch_id": batch_id}, sort=[("estimated_shelf_life_end", 1)], session=session)

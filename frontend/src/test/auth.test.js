@@ -20,15 +20,24 @@ describe('Access-token-only authentication', () => {
 
   it('clears the token on 401 without retrying', async () => {
     tokenStore.set('expired-token')
-    const error = { response: { status: 401 }, config: { url: '/orders' } }
+    const error = { response: { status: 401 }, config: apiClient.interceptors.request.handlers[0].fulfilled({ url: '/orders', headers: {} }) }
     await expect(apiClient.interceptors.response.handlers[0].rejected(error)).rejects.toBe(error)
     expect(tokenStore.get()).toBeNull()
     expect(error.config._retry).toBeUndefined()
   })
 
+  it('ignores a late 401 from a previous login', async () => {
+    tokenStore.set('old')
+    const config = apiClient.interceptors.request.handlers[0].fulfilled({ headers: {} })
+    tokenStore.set('new')
+    const error = { config, response: { status: 401 } }
+    await expect(apiClient.interceptors.response.handlers[0].rejected(error)).rejects.toBe(error)
+    expect(tokenStore.get()).toBe('new')
+  })
+
   it('keeps the token on a non-authentication error', async () => {
     tokenStore.set('access-token')
-    const error = { response: { status: 403 }, config: { url: '/orders' } }
+    const error = { response: { status: 403 }, config: apiClient.interceptors.request.handlers[0].fulfilled({ url: '/orders', headers: {} }) }
     await expect(apiClient.interceptors.response.handlers[0].rejected(error)).rejects.toBe(error)
     expect(tokenStore.get()).toBe('access-token')
   })

@@ -73,6 +73,8 @@ async def transition_shipment(db, shipment_id, target_status, actor_id, actor_ro
     if current == "IN_TRANSIT" and target_status != "IN_TRANSIT":
         await stop_shipment_simulations(db, shipment, now, session=session)
     event = {
+        "DISPATCHED": LedgerEventType.SHIPMENT_DISPATCHED,
+        "OUT_FOR_DELIVERY": LedgerEventType.OUT_FOR_DELIVERY,
         "LOADED": LedgerEventType.CARGO_LOADED,
         "IN_TRANSIT": LedgerEventType.SHIPMENT_IN_TRANSIT,
         "ARRIVED_AT_DESTINATION": LedgerEventType.SHIPMENT_ARRIVED,
@@ -131,7 +133,7 @@ async def finalize_shipment(db, shipment, outcome, actor_id, actor_role, deliver
     if po_id:
         result = await db.purchase_orders.update_one(
             {"_id": ObjectId(po_id) if ObjectId.is_valid(po_id) else po_id, "status": "ACCEPTED"},
-            {"$set": {"status": "FAILED" if outcome == "DELIVERY_REJECTED" else "FULFILLED",
+            {"$set": {"status": {"DELIVERY_REJECTED": "FAILED", "PARTIALLY_DELIVERED": "PARTIALLY_FULFILLED", "DELIVERED": "FULFILLED"}[outcome],
                       "fulfilled_quantity_kg": delivered_qty, "updated_at": now}}, session=session,
         )
         if result.matched_count != 1:

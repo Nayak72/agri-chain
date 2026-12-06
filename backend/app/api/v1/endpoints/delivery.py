@@ -22,6 +22,7 @@ router = APIRouter()
 
 
 class ConfirmDeliveryRequest(BaseModel):
+    alerts_reviewed: bool = False
     delivered_quantity_kg: float = Field(..., ge=0, allow_inf_nan=False, multiple_of=0.001)
     damaged_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
     missing_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
@@ -68,7 +69,7 @@ def _report_response(report):
 @router.get("/reports", response_model=DeliveryReportListResponse)
 async def list_delivery_reports(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: Optional[DeliveryStatus] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database)
@@ -145,9 +146,15 @@ async def _record_delivery(db, shipment, current_user, status, report_values):
         raise ValidationError("Receiver name is required")
     if "reason" in report_values:
         report["reason"] = report_values["reason"]
+    if report_values.get("alerts_reviewed"):
+        report["alerts_reviewed"] = True
     digest = hashlib.sha256(canonical_json(report).encode("utf-8")).hexdigest()
     outcome = "DELIVERY_REJECTED" if status == "REJECTED" else ("DELIVERED" if status == "DELIVERED" else "PARTIALLY_DELIVERED")
     async def _transaction(session):
+        if status != "REJECTED":
+            active = await db.sensor_alerts.count_documents({"shipment_id": str(shipment["_id"]), "status": "ACTIVE"}, session=session)
+            if active and not report_values.get("alerts_reviewed"):
+                raise ValidationError("Review the unresolved cold-chain alerts before confirming delivery")
         result = await db.delivery_reports.insert_one(to_mongo(report), session=session)
         report["_id"] = result.inserted_id
         await finalize_shipment(

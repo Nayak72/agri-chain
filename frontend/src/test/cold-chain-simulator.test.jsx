@@ -255,7 +255,7 @@ describe('ColdChainPage & AppShell comprehensive regression suite', () => {
     expect(await screen.findByText('10.2°C')).toBeInTheDocument()
     expect(screen.getByText('Monitoring only')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Start manual simulation/i })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /Simulate reading/i })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /Simulate reading/i })).not.toBeInTheDocument()
   })
 
   it('9. prioritizes IN_TRANSIT shipment over newer completed or cancelled shipments', async () => {
@@ -340,6 +340,7 @@ describe('ColdChainPage & AppShell comprehensive regression suite', () => {
     // Now simulate readings failing & session failing independently
     sensorsApi.readings.mockRejectedValue(new Error('Readings failed'))
     sensorsApi.sessions.mockRejectedValue(new Error('Sessions failed'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Refresh readings/i })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: /Refresh readings/i }))
     expect(await screen.findByText(/Failed to refresh sensor readings/i)).toBeInTheDocument()
     expect(await screen.findByText(/Failed to load simulation session state/i)).toBeInTheDocument()
@@ -566,6 +567,7 @@ describe('ColdChainPage & AppShell comprehensive regression suite', () => {
 
     // Escalate alert severity on backend without changing id/status/acknowledged_at
     alertDoc = { ...alertDoc, severity: 'CRITICAL', observed_value: 14.8 }
+    await waitFor(() => expect(screen.getByRole('button', { name: /Refresh readings/i })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: /Refresh readings/i }))
     expect(await screen.findByText('CRITICAL')).toBeInTheDocument()
     expect(screen.queryByText('WARNING')).not.toBeInTheDocument()

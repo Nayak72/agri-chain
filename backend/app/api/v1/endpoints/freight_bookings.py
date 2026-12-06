@@ -10,7 +10,7 @@ from app.db.mongodb import get_database
 from app.core.permissions import get_current_user
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import (
-    FreightBookingStatus, VehicleCategory, ProduceType, UserRole, LedgerEventType
+    FreightBookingStatus, VehicleCategory, ProduceType, UserRole, LedgerEventType, PRODUCE_HANDLING_PROFILES
 )
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
@@ -73,12 +73,33 @@ class FreightBookingResponse(BaseModel):
     packaging_details: Optional[str] = None
     accepted_quotation_id: Optional[str] = None
     status: FreightBookingStatus
+    can_create_shipment: bool = False
+    existing_shipment_id: Optional[str] = None
+    shipment_creation_reason: Optional[str] = None
+    can_cancel: Optional[bool] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
 
 def generate_booking_id() -> str:
     return f"FB-{uuid.uuid4().hex[:10].upper()}"
+
+
+async def _shipment_availability(db, booking, carrier):
+    if booking.get("status") != "CONFIRMED":
+        return
+    shipment = await db.shipments.find_one({"booking_id": str(booking["_id"]), "status": {"$ne": "CANCELLED"}})
+    if shipment:
+        booking.update(existing_shipment_id=str(shipment["_id"]), shipment_creation_reason="Shipment already assigned")
+        return
+    if not carrier or carrier.get("approval_status") != "APPROVED" or not carrier.get("is_active", True):
+        booking["shipment_creation_reason"] = "An approved active carrier is required"
+        return
+    order = await resolve_doc(db.purchase_orders, booking["purchase_order_id"], "Purchase Order")
+    outstanding = await db.shipments.find_one({"purchase_order_id": str(order["_id"]), "status": "CANCELLED",
+        "actual_dispatch_time": {"$ne": None}, "return_received_at": None})
+    eligible = order.get("status") == "ACCEPTED" and order.get("accepted_quantity_kg", 0) > 0 and order.get("accepted_quantity_kg") == booking.get("cargo_quantity_kg") and not outstanding
+    booking.update(can_create_shipment=bool(eligible), shipment_creation_reason=None if eligible else "Reconcile cargo or rebook the current reservation")
 
 
 @router.post("", response_model=FreightBookingResponse)
@@ -106,7 +127,7 @@ async def create_freight_booking(
 
     # Cross-check cargo quantity against PO requested quantity
     po_qty = float(po.get("accepted_quantity_kg", 0.0))
-    if po_qty <= 0 or abs(booking_data.cargo_quantity_kg - po_qty) > 0.001:
+    if po_qty <= 0 or booking_data.cargo_quantity_kg != po_qty:
         raise ValidationError(f"Cargo quantity {booking_data.cargo_quantity_kg}kg must match PO quantity {po_qty}kg")
     if len(booking_data.batch_ids) != 1:
         raise ValidationError("Booking must contain exactly the purchase order batch")
@@ -116,6 +137,10 @@ async def create_freight_booking(
         batch = await resolve_doc(db.produce_batches, batch_id, "Batch", business_key="batch_id")
         if str(batch["_id"]) != po.get("batch_id"):
             raise ValidationError("Booking batch must match the purchase order batch")
+        profile = PRODUCE_HANDLING_PROFILES.get(batch.get("produce_type"))
+        if booking_data.refrigeration_required and profile:
+            if booking_data.temperature_min < profile["min_temp_c"] or booking_data.temperature_max > profile["max_temp_c"]:
+                raise ValidationError("Booking temperature range must fit the produce handling profile")
         if batch.get("farmer_id") != po["seller_id"] and current_user["role"] != UserRole.ADMIN:
             raise ValidationError(f"Batch {batch_id} does not belong to the purchase order seller")
     
@@ -152,7 +177,7 @@ async def create_freight_booking(
     
     async def _transaction(session):
         claim = await db.purchase_orders.update_one(
-            {"_id": po["_id"], "status": "ACCEPTED"}, {"$set": {"updated_at": now}}, session=session,
+            {"_id": po["_id"], "status": "ACCEPTED", "accepted_quantity_kg": po_qty}, {"$set": {"updated_at": now}}, session=session,
         )
         if claim.matched_count == 0:
             raise ConflictError("Purchase order is no longer accepted")
@@ -179,7 +204,7 @@ async def create_freight_booking(
 @router.get("", response_model=List[FreightBookingResponse])
 async def list_freight_bookings(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: Optional[FreightBookingStatus] = None,
     purchase_order_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
@@ -222,6 +247,9 @@ async def list_freight_bookings(
         add_text_search(query, q, 'booking_id', 'pickup_city', 'destination_city', 'preferred_vehicle_category')
 
     bookings = await db.freight_bookings.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
+    if current_user["role"] == UserRole.TRANSPORTER:
+        for booking in bookings:
+            await _shipment_availability(db, booking, transporter)
     return [to_response(FreightBookingResponse, b) for b in bookings]
 
 
@@ -248,7 +276,17 @@ async def get_freight_booking(
     elif current_user["role"] not in (UserRole.ADMIN, UserRole.BUYER, UserRole.FARMER):
         raise ForbiddenError("Not authorized to view this booking")
     
-    return to_response(FreightBookingResponse, booking)
+    if current_user["role"] == UserRole.TRANSPORTER:
+        await _shipment_availability(db, booking, transporter)
+    eligible = current_user["role"] in (UserRole.ADMIN, UserRole.BUYER, UserRole.FARMER) and booking["status"] in ("REQUESTED", "QUOTATION_PENDING", "QUOTED", "CONFIRMED")
+    if eligible:
+        order = await resolve_doc(db.purchase_orders, booking["purchase_order_id"], "Purchase Order")
+        blocking = await db.shipments.find_one({"booking_id": str(booking["_id"]), "$or": [
+            {"status": {"$ne": "CANCELLED"}},
+            {"actual_dispatch_time": {"$ne": None}, "return_received_at": None},
+        ]}, {"_id": 1})
+        eligible = order["status"] == "ACCEPTED" and not blocking
+    return to_response(FreightBookingResponse, {**booking, "can_cancel": eligible})
 
 
 @router.patch("/{booking_id}", response_model=FreightBookingResponse)
@@ -290,13 +328,19 @@ async def update_freight_booking(
     now = datetime.now(timezone.utc)
     update_data["updated_at"] = now
 
-    claim = await db.freight_bookings.update_one(
-        {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING"]}},
-        {"$set": to_mongo(update_data)}
-    )
-    if not claim.matched_count:
-        raise ConflictError("Quoted bookings are locked. Cancel and rebook to change the route or dates.")
+    async def transaction(session):
+        claim = await db.freight_bookings.update_one(
+            {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING"]}},
+            {"$set": to_mongo(update_data)}, session=session
+        )
+        if not claim.matched_count:
+            raise ConflictError("Quoted bookings are locked. Cancel and rebook to change the route or dates.")
 
+        await append_ledger_block(db, event_type=LedgerEventType.FREIGHT_BOOKING_UPDATED, entity_type="FREIGHT_BOOKING",
+            entity_id=str(booking["_id"]), actor_id=current_user["sub"], actor_role=current_user["role"],
+            event_summary="Freight Booking updated", payload={"fields": sorted(update_data.keys() - {"updated_at"})}, session=session)
+
+    await run_in_txn(transaction)
     updated = await db.freight_bookings.find_one({"_id": booking["_id"]})
     return to_response(FreightBookingResponse, updated)
 
@@ -317,16 +361,26 @@ async def cancel_freight_booking(
         raise ForbiddenError("Not authorized to cancel this booking")
 
     forbidden_cancel = [
-        FreightBookingStatus.CONFIRMED.value, FreightBookingStatus.COMPLETED.value, FreightBookingStatus.CANCELLED.value,
-        FreightBookingStatus.CONFIRMED, FreightBookingStatus.COMPLETED, FreightBookingStatus.CANCELLED
+        FreightBookingStatus.COMPLETED.value, FreightBookingStatus.CANCELLED.value,
+        FreightBookingStatus.COMPLETED, FreightBookingStatus.CANCELLED
     ]
     if booking.get("status") in forbidden_cancel:
         raise ValidationError(f"Cannot cancel booking with status {booking.get('status')}")
 
     now = datetime.now(timezone.utc)
     async def _transaction(session):
+        order = await resolve_doc(db.purchase_orders, booking["purchase_order_id"], "Purchase Order", session=session)
+        order_claim = await db.purchase_orders.update_one(
+            {"_id": order["_id"], "status": "ACCEPTED"}, {"$set": {"updated_at": now}}, session=session)
+        if not order_claim.matched_count:
+            raise ConflictError("Purchase order is no longer accepted")
+        if await db.shipments.find_one({"booking_id": str(booking["_id"]), "status": {"$ne": "CANCELLED"}}, session=session):
+            raise ConflictError("Cancel the active shipment first")
+        if await db.shipments.find_one({"booking_id": str(booking["_id"]), "status": "CANCELLED",
+                                        "actual_dispatch_time": {"$ne": None}, "return_received_at": None}, session=session):
+            raise ConflictError("Reconcile dispatched cargo before cancelling the booking")
         claim = await db.freight_bookings.update_one(
-            {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED"]}},
+            {"_id": booking["_id"], "status": {"$in": ["REQUESTED", "QUOTATION_PENDING", "QUOTED", "CONFIRMED"]}},
             {"$set": {"status": FreightBookingStatus.CANCELLED.value, "updated_at": now}},
             session=session
         )
@@ -334,10 +388,16 @@ async def cancel_freight_booking(
             raise ConflictError("Booking status changed before cancellation")
         # Reject any submitted quotations
         await db.freight_quotations.update_many(
-            {"booking_id": str(booking["_id"]), "status": "SUBMITTED"},
+            {"booking_id": str(booking["_id"]), "status": {"$in": ["SUBMITTED", "ACCEPTED"]}},
             {"$set": {"status": "REJECTED", "updated_at": now}},
             session=session
         )
+        await append_ledger_block(
+            db, event_type=LedgerEventType.FREIGHT_BOOKING_CANCELLED,
+            entity_type="FREIGHT_BOOKING", entity_id=str(booking["_id"]),
+            actor_id=current_user["sub"], actor_role=current_user["role"],
+            event_summary=f"Freight booking {booking['booking_id']} cancelled",
+            payload={"booking_id": booking["booking_id"]}, session=session)
     await run_in_txn(_transaction)
 
     updated = await db.freight_bookings.find_one({"_id": booking["_id"]})

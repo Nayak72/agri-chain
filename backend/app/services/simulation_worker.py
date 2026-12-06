@@ -220,12 +220,12 @@ async def process_one_auto_tick(db, owner: str, status: Optional[dict[str, Any]]
         return "idle"
 
     try:
-        actor_id = claimed.get("created_by", "")
+        actor_id = claimed.get("auto_play_started_by") or claimed.get("created_by", "")
         if not ObjectId.is_valid(actor_id):
-            raise ValueError("Simulation creator is unavailable")
+            raise ValueError("Automatic playback operator is unavailable")
         actor = await db.users.find_one({"_id": ObjectId(actor_id)})
         if not actor or not actor.get("is_active", True) or not actor.get("is_approved", True):
-            raise ValueError("Simulation creator is no longer active and approved")
+            raise ValueError("Automatic playback operator is no longer active and approved")
 
         from app.api.v1.endpoints.sensors import ReadingRequest, _generate_reading
 

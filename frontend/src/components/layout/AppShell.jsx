@@ -27,7 +27,7 @@ export default function AppShell() {
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 min-w-0 flex flex-col min-h-screen shell-content transition-[padding] duration-[220ms] ${
+        className={`flex-1 min-w-0 flex flex-col min-h-screen shell-content transition-none lg:transition-[padding] lg:duration-[220ms] ${
           collapsed ? 'lg:pl-[72px]' : 'lg:pl-[252px]'
         }`}
       >

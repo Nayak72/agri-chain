@@ -14,7 +14,7 @@ from app.core.constants import (
 )
 from app.services.ledger_service import append_ledger_block
 from app.services.warehouse_capacity import check_capacity
-from app.services.inventory_service import kilograms_to_grams
+from app.services.inventory_service import kilograms_to_grams, effective_inventory_status
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
 from app.utils.mongo import to_mongo, resolve_doc
@@ -193,7 +193,7 @@ async def create_warehouse_receipt(
 @router.get("/receipts", response_model=List[WarehouseReceiptResponse])
 async def list_warehouse_receipts(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     warehouse_id: Optional[str] = None,
     batch_id: Optional[str] = None,
     status: Optional[WarehouseReceiptStatus] = None,
@@ -240,7 +240,7 @@ class InventoryItemResponse(BaseModel):
 @router.get("", response_model=List[InventoryItemResponse])
 async def list_inventory(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     warehouse_id: Optional[str] = None,
     batch_id: Optional[str] = None,
     produce_type: Optional[ProduceType] = None,
@@ -262,8 +262,19 @@ async def list_inventory(
         query["batch_id"] = batch_id
     if produce_type:
         query["produce_type"] = produce_type.value if hasattr(produce_type, "value") else str(produce_type)
+    cursor = db.inventory_items.find(query).sort([("estimated_shelf_life_end", 1), ("_id", 1)])
+    offset = (page - 1) * page_size
     if status:
-        query["status"] = status.value if hasattr(status, "value") else str(status)
-    
-    inventory = await db.inventory_items.find(query).sort([("estimated_shelf_life_end", 1), ("_id", 1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    return [to_response(InventoryItemResponse, i) for i in inventory]
+        items = []
+        async for item in cursor:
+            if effective_inventory_status(item) != status:
+                continue
+            if offset:
+                offset -= 1
+                continue
+            items.append(item)
+            if len(items) == page_size:
+                break
+    else:
+        items = await cursor.skip(offset).limit(page_size).to_list(page_size)
+    return [to_response(InventoryItemResponse, {**item, "status": effective_inventory_status(item)}) for item in items]

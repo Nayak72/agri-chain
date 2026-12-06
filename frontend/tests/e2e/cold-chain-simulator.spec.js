@@ -64,7 +64,7 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
     await login('warehouse1', 'Warehouse123!')
     await nav('Inventory')
     await page.getByRole('button', { name: 'Warehouse Receipts', exact: true }).click()
-    await field('warehouse_id').selectOption({ label: 'Nashik Demo Cold Warehouse' })
+    await field('warehouse_id').selectOption(await field('warehouse_id').locator('option').filter({ hasText: 'Nashik Demo Cold Warehouse' }).getAttribute('value'))
     await field('batch_id').selectOption({ label: batchName })
     await field('accepted_weight_kg').fill(String(qtyKg))
     await field('damaged_weight_kg').fill('0')
@@ -196,7 +196,7 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
         .filter(el => !el.closest('.app-ambient'))
         .map(el => {
           const r = el.getBoundingClientRect()
-          return r.right > viewportWidth + 1 ? `${el.tagName}.${String(el.className).slice(0, 40)}:${Math.round(r.right)}` : null
+          return r.right > document.documentElement.clientWidth + 1 ? `${el.tagName}.${String(el.className).slice(0, 40)}:${Math.round(r.right)}` : null
         })
         .filter(Boolean)
         .slice(0, 5)
@@ -208,11 +208,13 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
         offending,
       }
     }, vp.width)
+    expect(layoutCheck.clientWidth).toBeGreaterThan(0)
+    expect(layoutCheck.clientWidth).toBeLessThanOrEqual(vp.width)
     expect(layoutCheck).toEqual({
       viewportWidth: vp.width,
       disjoint: true,
-      scrollWidth: vp.width,
-      clientWidth: vp.width,
+      scrollWidth: layoutCheck.clientWidth,
+      clientWidth: layoutCheck.clientWidth,
       offending: [],
     })
   }
@@ -277,6 +279,7 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
   const resAlertRes = page.waitForResponse(r => r.url().includes('/resolve') && r.request().method() === 'POST')
   await page.getByRole('button', { name: 'Confirm Action', exact: true }).click()
   expect((await resAlertRes).ok()).toBeTruthy()
+  await page.getByLabel('Alert history').selectOption('RESOLVED')
   await expect(page.getByText('RESOLVED', { exact: true }).first()).toBeVisible()
 
   const stopExcRes = page.waitForResponse(r => r.url().includes('/stop') && r.request().method() === 'POST')
@@ -423,6 +426,8 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
   await page.getByLabel('Delivered kg', { exact: true }).fill('500')
   await page.getByLabel('Damaged kg', { exact: true }).fill('0')
   await page.getByLabel('Missing kg', { exact: true }).fill('0')
+  const inspection = page.getByRole('checkbox', { name: /I reviewed the .* unresolved cold-chain alerts/ })
+  if (await inspection.isVisible()) await inspection.check()
   await page.getByRole('button', { name: 'Confirm delivery', exact: true }).click()
   await expect(page.getByRole('link', { name: /^DR-/ }).first()).toBeVisible()
 

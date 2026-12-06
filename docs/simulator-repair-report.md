@@ -8,10 +8,10 @@ All work was executed strictly against isolated local test databases (`agri_chai
 
 ### Verification Highlights
 - **Frontend unit & component tests**: `14 test files passed (14)`, `143 passed (143)` via `cd frontend && npm test` (`vitest run`).
-- **Frontend production bundle**: `vite build` succeeded (`dist/assets/index-Wk5lLs2K.js 486.22 kB` built in `5.97s`).
+- **Frontend production bundle**: `vite build` succeeded (`dist/assets/index-BbGa-MZ2.js 486.68 kB` built in `6.17s`).
 - **Backend unit & API tests**: `165 passed, 20 skipped in 4.40s` via `cd backend && venv/bin/python -m pytest -q tests/` (the 20 skipped tests are the replica-set integration suite when `TEST_MONGODB_URI` is unset).
 - **Backend MongoDB replica-set integration tests**: `20 passed in 50.52s` via `TEST_MONGODB_URI="mongodb://127.0.0.1:27137/agri_chain_test?replicaSet=rs0&directConnection=true" venv/bin/python -m pytest -q tests/test_replica_integration.py` (0 skipped, 0 failed).
-- **Playwright full browser E2E verification** (headless Google Chrome `156.0.8078.47`): `2 passed (2.7m)` covering [cold-chain-simulator.spec.js](file:///home/koushiknayakau/freight/agri-chain/frontend/tests/e2e/cold-chain-simulator.spec.js) (`Tests A–G`, `1.7m`) and [mentor-demo.spec.js](file:///home/koushiknayakau/freight/agri-chain/frontend/tests/e2e/mentor-demo.spec.js) (`55.0s`), followed by zero consistency or orphan violations from [reconcile.py](file:///home/koushiknayakau/freight/agri-chain/backend/scripts/reconcile.py) and [reconcile_simulation_sessions.py](file:///home/koushiknayakau/freight/agri-chain/backend/scripts/reconcile_simulation_sessions.py).
+- **Playwright full browser E2E verification** (headless Google Chrome `156.0.8078.47`): `2 passed (2.8m)` covering [cold-chain-simulator.spec.js](file:///home/koushiknayakau/freight/agri-chain/frontend/tests/e2e/cold-chain-simulator.spec.js) (`Tests A–G` + 4-viewport zero-overlap/zero-overflow geometry checks at `1440×1000`, `1280×800`, `1024×768`, `390×844`, `1.8m`) and [mentor-demo.spec.js](file:///home/koushiknayakau/freight/agri-chain/frontend/tests/e2e/mentor-demo.spec.js) (`54.4s`), followed by zero consistency or orphan violations from [reconcile.py](file:///home/koushiknayakau/freight/agri-chain/backend/scripts/reconcile.py) and [reconcile_simulation_sessions.py](file:///home/koushiknayakau/freight/agri-chain/backend/scripts/reconcile_simulation_sessions.py).
 
 ---
 
@@ -54,7 +54,7 @@ During baseline reproduction (`Phase 0`) against the isolated replica set, every
 
 ### 4.1 Frontend Tests (`vitest`) & Build (`vite`)
 - **Command**: `cd frontend && npm test && npm run build`
-- **Result**: `14 passed (14)` test files, `143 passed (143)` tests in `7.71s`; Vite production bundle built in `5.97s`.
+- **Result**: `14 passed (14)` test files, `143 passed (143)` tests in `7.40s`; Vite production bundle built in `6.17s`.
 - **New / Updated Coverage**:
   - [cold-chain-simulator.test.jsx](file:///home/koushiknayakau/freight/agri-chain/frontend/src/test/cold-chain-simulator.test.jsx): `18` test suites covering query-param non-remounting, rapid navigation, deep-link off-page lookup, empty/historical/active prioritization, malformed/null/`0` telemetry handling, independent query error isolation, immediate start response & duplicate-click protection, manual reading chart update, auto-play & pause/resume restoration across navigation, cross-shipment stale-data isolation, unmount polling stop & non-overlap, `WARNING` -> `CRITICAL` escalation, distinct acknowledge vs. resolve, worker-unavailable fallback, Buyer read-only RBAC, `PageErrorBoundary`, `StrictMode` request stability, and `pagination.js` boundary/repeat checks.
 
@@ -77,7 +77,7 @@ During baseline reproduction (`Phase 0`) against the isolated replica set, every
   - `GET /health/live` -> `200 OK`, `X-Request-ID` header present, `{"status":"ok"}`.
   - `GET /health/ready` -> `200 OK`, `{"status":"ready","database":"connected","transactions":true,"worker_running":true,"worker_healthy":true}`.
   - `GET /api/v1/sensors/capabilities` (both direct and via Vite `/api` proxy with Bearer token) -> `200 OK`, `driver_profile_linked: true`, `worker_running: true`, `worker_healthy: true`.
-- **Browser E2E (`playwright`)**: `2 passed (2.7m)` (`cold-chain-simulator.spec.js` Tests A–G in `1.7m` + `mentor-demo.spec.js` in `55.0s`), with `pageErrors = []`, `consoleErrors = []`, `apiServerErrors = []`.
+- **Browser E2E (`playwright`)**: `2 passed (2.8m)` (`cold-chain-simulator.spec.js` `Tests A–G` + responsive `1440×1000` / `1280×800` / `1024×768` / `390×844` zero-overlap/zero-overflow checks in `1.8m` + `mentor-demo.spec.js` in `54.4s`), with `pageErrors = []`, `consoleErrors = []`, `apiServerErrors = []`.
 - **Post-E2E Reconciliation**:
   - `scripts.reconcile` -> `Reconciliation passed: stock, assignments, and ledger are consistent`
   - `scripts.reconcile_simulation_sessions` -> `[DRY-RUN] Checked 0 active/paused sessions; orphaned=0, stopped=0`

@@ -24,6 +24,35 @@ async def get_transporter_for_user(db: AsyncIOMotorDatabase, user: any, require_
     return transporter
 
 
+async def claim_operational_user(db, user_id, roles, session):
+    result = await db.users.update_one(
+        {"_id": ObjectId(user_id), "role": {"$in": roles},
+         "is_active": {"$ne": False}, "is_approved": {"$ne": False}},
+        {"$inc": {"assignment_version": 1}}, session=session)
+    if not result.matched_count:
+        raise ForbiddenError("User role or account eligibility changed")
+
+
+async def claim_operational_carrier(db, carrier_id, session):
+    result = await db.transporters.update_one(
+        {"_id": ObjectId(carrier_id), "approval_status": "APPROVED", "is_active": {"$ne": False}},
+        {"$inc": {"assignment_version": 1}}, session=session)
+    if not result.matched_count:
+        raise ForbiddenError("Carrier is no longer active and approved")
+
+
+async def carrier_operations_allowed(db, user):
+    if user.get("role") != UserRole.TRANSPORTER:
+        return True
+    carrier = await get_transporter_for_user(db, user, require_approved=False)
+    return carrier.get("approval_status") == "APPROVED" and carrier.get("is_active", True)
+
+
+async def assert_carrier_operational(db, user):
+    if not await carrier_operations_allowed(db, user):
+        raise ForbiddenError("Carrier operations are suspended. Contact an administrator for shipment recovery.")
+
+
 async def get_driver_for_user(db: AsyncIOMotorDatabase, user: any) -> dict:
     """Resolve driver record linked to the authenticated user account (user dict or user_id string)."""
     user_id = user if isinstance(user, str) else (user.get("sub") if isinstance(user, dict) else str(user))

@@ -1,14 +1,16 @@
+import json
+import hashlib
 import uuid
 from typing import Optional, List
 from datetime import datetime, timezone, timedelta
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field, ConfigDict
 from bson import ObjectId
 from pymongo import ReturnDocument
 
 from app.db.mongodb import get_database, supports_transactions
-from app.core.permissions import get_current_user, enforce_permission
+from app.core.permissions import get_current_user, enforce_permission, has_permission
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import (
     UserRole, AlertSeverity, AlertStatus,
@@ -21,7 +23,7 @@ from app.services.sensor_simulator import generate_stateless_reading, classify_r
 from app.services.simulation_worker import get_worker_health
 from app.utils.serialization import to_response
 from app.utils.mongo import to_mongo, resolve_doc
-from app.core.access import assert_can_view_shipment
+from app.core.access import assert_carrier_operational, assert_can_view_shipment
 
 router = APIRouter()
 
@@ -33,6 +35,7 @@ class SensorReadingResponse(BaseModel):
     simulation_id: Optional[str] = None
     scenario: Optional[str] = None
     sequence: Optional[int] = None
+    execution_mode: Optional[str] = None
     simulated_device_id: Optional[str] = None
     produce_type: Optional[str] = None
     temperature: Optional[float] = None
@@ -56,6 +59,11 @@ class SensorAlertResponse(BaseModel):
     reading_id: Optional[str] = None
     alert_type: str = "EXCURSION"
     severity: str = "WARNING"
+    latest_reading_id: Optional[str] = None
+    latest_observed_value: Optional[float] = None
+    peak_excursion: Optional[float] = None
+    last_observed_at: Optional[datetime] = None
+    escalated_at: Optional[datetime] = None
     observed_value: Optional[float] = None
     configured_min: Optional[float] = None
     configured_max: Optional[float] = None
@@ -74,6 +82,7 @@ class AlertResolve(BaseModel):
 
 
 class ReadingRequest(BaseModel):
+    operation_id: Optional[str] = Field(None, min_length=1, max_length=100)
     scenario: SensorScenario = SensorScenario.NORMAL
     session_id: Optional[str] = None
     model_config = ConfigDict(extra="forbid")
@@ -91,6 +100,7 @@ class SimulationStart(BaseModel):
 async def _simulation_shipment(db, shipment_id, user):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, user, shipment)
+    await assert_carrier_operational(db, user)
     enforce_permission(user, "sensors:simulate")
     return shipment
 
@@ -119,20 +129,46 @@ async def get_simulation_capabilities(
             await db.drivers.find_one({"user_id": current_user["sub"]}, {"_id": 1})
         )
 
+    permitted = has_permission(current_user.get("role"), "sensors:simulate") and driver_profile_linked is not False
     return {
-        "manual_simulation_available": True,
+        "user_can_simulate": permitted,
+        "manual_simulation_available": bool(tx_supported and permitted),
         "automatic_simulation_available": bool(
-            tx_supported and worker["worker_running"] and worker["worker_healthy"]
+            tx_supported and permitted and worker["worker_running"] and worker["worker_healthy"]
         ),
         "worker_running": worker["worker_running"],
         "worker_healthy": worker["worker_healthy"],
         "transactions_supported": tx_supported,
         "worker_last_heartbeat_at": worker["worker_last_heartbeat_at"],
         "worker_last_success_at": worker["worker_last_success_at"],
-        "worker_last_error": worker["worker_last_error"],
+        "worker_last_error": "Worker temporarily unavailable" if worker["worker_last_error"] else None,
         "worker_restart_count": worker["worker_restart_count"],
         "driver_profile_linked": driver_profile_linked,
     }
+
+
+async def _booking_temperature_range(db, shipment, session=None):
+    configured_range = None
+    if shipment.get("booking_id"):
+        booking = await resolve_doc(db.freight_bookings, shipment["booking_id"], "Freight Booking", business_key="booking_id", session=session)
+        if booking.get("refrigeration_required"):
+            low, high = booking.get("temperature_min"), booking.get("temperature_max")
+            if low is None or high is None or low >= high:
+                raise ConflictError("Refrigerated booking has invalid temperature requirements")
+            batch_ids = shipment.get("batch_ids", [])
+            if batch_ids:
+                batch = await resolve_doc(db.produce_batches, batch_ids[0], "Batch", business_key="batch_id", session=session)
+                profile = PRODUCE_HANDLING_PROFILES.get(batch.get("produce_type"))
+                if profile and (low < profile["min_temp_c"] or high > profile["max_temp_c"]):
+                    raise ConflictError("Booking temperatures conflict with the produce handling profile")
+            if shipment.get("vehicle_id"):
+                vehicle = await resolve_doc(db.vehicles, shipment["vehicle_id"], "Vehicle", business_key="vehicle_id", session=session)
+                if (not vehicle.get("refrigeration_available") or vehicle.get("temperature_min") is None
+                        or vehicle.get("temperature_max") is None or vehicle["temperature_min"] > low
+                        or vehicle["temperature_max"] < high):
+                    raise ConflictError("Vehicle cannot maintain the booking temperature range")
+            configured_range = [low, high]
+    return configured_range
 
 
 @router.post("/shipments/{shipment_id}/simulation/sessions")
@@ -168,10 +204,13 @@ async def start_simulation(
         )
         if active:
             raise ConflictError("Stop the existing simulation before starting another")
+        configured_range = await _booking_temperature_range(db, shipment, session)
         doc = {
+            "monitoring_mode": "REFRIGERATED" if configured_range else "ENVIRONMENTAL",
             "simulation_id": f"SIM-{uuid.uuid4().hex.upper()}",
             "shipment_id": str(shipment["_id"]),
             "scenario": data.scenario.value,
+            "temperature_range": configured_range,
             "seed": data.seed,
             "sequence": 0,
             "state": "RUNNING",
@@ -179,6 +218,7 @@ async def start_simulation(
             "simulated_elapsed_seconds": 0,
             "playback_speed": data.playback_speed,
             "auto_play": bool(data.auto_play),
+            "auto_play_started_by": current_user["sub"] if data.auto_play else None,
             "auto_next_at": now if data.auto_play else None,
             "auto_lease_owner": None,
             "auto_lease_until": None,
@@ -295,6 +335,7 @@ async def control_simulation(
         if action == "auto-start":
             fields.update(
                 auto_play=True,
+                auto_play_started_by=current_user["sub"],
                 auto_next_at=now,
                 auto_lease_owner=None,
                 auto_lease_until=None,
@@ -332,6 +373,7 @@ async def next_reading_endpoint(
 async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
 
     enforce_permission(current_user, "sensors:simulate")
     canonical_id = str(shipment["_id"])
@@ -340,6 +382,15 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
     produce = batch.get("produce_type", "TOMATO") if batch else "TOMATO"
 
     async def record(session):
+        if not data.session_id:
+            raise ConflictError("Start a manual simulation session before generating a reading")
+        reading_id = f"SR-{uuid.uuid4().hex[:12].upper()}"
+        if data.operation_id:
+            identity = json.dumps([canonical_id, data.session_id, current_user["sub"], data.operation_id])
+            reading_id = "SR-OP-" + hashlib.sha256(identity.encode()).hexdigest()
+            existing = await db.sensor_readings.find_one({"reading_id": reading_id}, session=session)
+            if existing:
+                return _serialize_session_doc(existing)
         now = datetime.now(timezone.utc)
         claimed = await db.shipments.update_one(
             {"_id": shipment["_id"], "status": "IN_TRANSIT"},
@@ -348,54 +399,43 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
         )
         if not claimed.matched_count:
             raise ConflictError("Readings can only be simulated in transit")
-        if data.session_id:
-            run = await db.simulation_sessions.find_one(
-                {"simulation_id": data.session_id, "shipment_id": canonical_id},
-                session=session,
+        run = await db.simulation_sessions.find_one(
+            {"simulation_id": data.session_id, "shipment_id": canonical_id},
+            session=session,
+        )
+        if not run or run.get("state") != "RUNNING":
+            raise ConflictError("Simulation session is not running")
+        if auto_owner is None and run.get("auto_play"):
+            raise ConflictError("Stop automatic playback before generating manual readings")
+        step, scenario = run["sequence"], run["scenario"]
+        run_query = {"_id": run["_id"], "state": "RUNNING", "sequence": step}
+        changes = {"updated_at": now}
+        if auto_owner is not None:
+            run_query.update(
+                auto_play=True,
+                auto_lease_owner=auto_owner,
+                auto_lease_until={"$gt": now},
+                auto_next_at={"$lte": now},
             )
-            if not run or run.get("state") != "RUNNING":
-                raise ConflictError("Simulation session is not running")
-            step, scenario = run["sequence"], run["scenario"]
-            run_query = {"_id": run["_id"], "state": "RUNNING", "sequence": step}
-            changes = {"updated_at": now}
-            if auto_owner is not None:
-                run_query.update(
-                    auto_play=True,
-                    auto_lease_owner=auto_owner,
-                    auto_lease_until={"$gt": now},
-                    auto_next_at={"$lte": now},
-                )
-                delay = max(1.0, run["interval_seconds"] / run.get("playback_speed", 1.0))
-                changes.update(
-                    auto_next_at=now + timedelta(seconds=delay),
-                    auto_lease_owner=None,
-                    auto_lease_until=None,
-                )
-            updated = await db.simulation_sessions.update_one(
-                run_query,
-                {
-                    "$inc": {"sequence": 1, "simulated_elapsed_seconds": run["interval_seconds"]},
-                    "$set": changes,
-                },
-                session=session,
+            delay = max(1.0, run["interval_seconds"] / run.get("playback_speed", 1.0))
+            changes.update(
+                auto_next_at=now + timedelta(seconds=delay),
+                auto_lease_owner=None,
+                auto_lease_until=None,
             )
-            if not updated.matched_count:
-                raise ConflictError("Simulation changed; retry")
-            seed = run["seed"]
-        else:
-            active = await db.simulation_sessions.find_one(
-                {"shipment_id": canonical_id, "state": {"$in": ["RUNNING", "PAUSED"]}},
-                session=session,
-            )
-            if active:
-                raise ConflictError("Use the active simulation session for readings")
-            scenario = data.scenario.value
-            step = await db.sensor_readings.count_documents(
-                {"shipment_id": canonical_id, "scenario": scenario, "simulation_id": None},
-                session=session,
-            )
-            seed = canonical_id
-        reading = generate_stateless_reading(seed, produce, scenario, step)
+        updated = await db.simulation_sessions.update_one(
+            run_query,
+            {
+                "$inc": {"sequence": 1, "simulated_elapsed_seconds": run["interval_seconds"]},
+                "$set": changes,
+            },
+            session=session,
+        )
+        if not updated.matched_count:
+            raise ConflictError("Simulation changed; retry")
+        seed = run["seed"]
+        temperature_range = run.get("temperature_range")
+        reading = generate_stateless_reading(seed, produce, scenario, step, temperature_range)
         previous_cursor = (
             db.sensor_readings.find(
                 {"shipment_id": canonical_id, "simulation_id": data.session_id, "scenario": scenario},
@@ -408,7 +448,10 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
         reading["status"] = classify_reading(reading, previous_readings[0] if previous_readings else None)
         document = {
             **reading,
-            "reading_id": f"SR-{uuid.uuid4().hex[:12].upper()}",
+            "operator_id": current_user["sub"],
+            "execution_mode": "AUTOMATIC" if auto_owner else "MANUAL",
+            **({"operation_id": data.operation_id} if data.operation_id else {}),
+            "reading_id": reading_id,
             "shipment_id": canonical_id,
             "produce_type": produce,
             "timestamp": now,
@@ -431,15 +474,23 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
                 {"shipment_id": canonical_id, "alert_type": kind, "status": "ACTIVE"},
                 session=session,
             )
+            observation = {"latest_reading_id": document["reading_id"], "latest_observed_value": value,
+                           "last_observed_at": now}
+            excursion = max(low - value, value - high)
             if existing:
-                if reading["status"] == "CRITICAL" and existing.get("severity") != "CRITICAL":
-                    await db.sensor_alerts.update_one(
-                        {"_id": existing["_id"], "status": "ACTIVE"},
-                        {"$set": {"severity": "CRITICAL", "updated_at": now}},
-                        session=session,
-                    )
+                escalated = reading["status"] == "CRITICAL" and existing.get("severity") != "CRITICAL"
+                if escalated:
+                    observation.update(severity="CRITICAL", escalated_at=now)
+                await db.sensor_alerts.update_one({"_id": existing["_id"]},
+                    {"$set": observation, "$max": {"peak_excursion": excursion}}, session=session)
+                if escalated:
+                    await append_ledger_block(db, event_type=LedgerEventType.SENSOR_ALERT_ESCALATED,
+                        entity_type="SENSOR_ALERT", entity_id=str(existing["_id"]), actor_id=current_user["sub"],
+                        actor_role=current_user["role"], event_summary="Sensor alert escalated to critical",
+                        payload={"reading_id": document["reading_id"], "observed_value": value}, session=session)
                 continue
             alert = {
+                **observation, "peak_excursion": excursion,
                 "alert_id": f"ALERT-{uuid.uuid4().hex[:12].upper()}",
                 "shipment_id": canonical_id,
                 "simulation_id": data.session_id,
@@ -473,9 +524,10 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
 async def get_sensor_readings(
     shipment_id: str,
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
+    simulation_id: Optional[str] = None,
 ):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
@@ -483,7 +535,7 @@ async def get_sensor_readings(
     canonical_id = str(shipment["_id"])
     readings = (
         await db.sensor_readings.find(
-            {"$or": [{"shipment_id": canonical_id}, {"shipment_id": shipment.get("shipment_id")}]}
+            {"shipment_id": {"$in": [canonical_id, shipment.get("shipment_id")]}, **({"simulation_id": simulation_id} if simulation_id else {})}
         )
         .sort("timestamp", -1)
         .skip((page - 1) * page_size)
@@ -498,11 +550,12 @@ async def get_sensor_readings(
 async def get_sensor_alerts(
     shipment_id: str,
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     status: Optional[AlertStatus] = None,
     severity: Optional[AlertSeverity] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
+    response: Response = None,
 ):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
@@ -514,6 +567,10 @@ async def get_sensor_alerts(
     if severity:
         query["severity"] = severity.value if hasattr(severity, "value") else str(severity)
 
+    if response is not None:
+        response.headers["X-Active-Count"] = str(await db.sensor_alerts.count_documents({
+            "shipment_id": {"$in": [canonical_id, shipment.get("shipment_id")]}, "status": "ACTIVE"}))
+        response.headers["Access-Control-Expose-Headers"] = "X-Active-Count"
     alerts = (
         await db.sensor_alerts.find(query)
         .sort("created_at", -1)
@@ -534,6 +591,7 @@ async def acknowledge_alert(
     enforce_permission(current_user, "alerts:acknowledge")
     shipment = await resolve_doc(db.shipments, alert["shipment_id"], "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
     now = datetime.now(timezone.utc)
 
     async def transaction(session):
@@ -571,6 +629,7 @@ async def resolve_alert(
     enforce_permission(current_user, "alerts:resolve")
     shipment = await resolve_doc(db.shipments, alert["shipment_id"], "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
+    await assert_carrier_operational(db, current_user)
     action = alert_data.corrective_action.strip()
     if not action:
         raise ValidationError("Corrective action is required")

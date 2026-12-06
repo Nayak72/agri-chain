@@ -96,7 +96,7 @@ async def create_checkpoint(
 @router.get("", response_model=List[CheckpointResponse])
 async def list_checkpoints(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     shipment_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database)

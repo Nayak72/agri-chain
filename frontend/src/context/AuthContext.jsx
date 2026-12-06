@@ -1,6 +1,6 @@
-import { createContext, useContext, useState, useCallback } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react'
 import { authApi } from '../api/auth.api'
-import { tokenStore } from '../api/client'
+import { apiClient, authClient, tokenStore } from '../api/client'
 import { ROLES, normalizeRole } from '../constants/roles'
 import { useQueryClient } from '@tanstack/react-query'
 
@@ -19,20 +19,52 @@ const DEV_ACCOUNTS = import.meta.env.DEV
   : []
 
 export function AuthProvider({ children }) {
+  const attempt = useRef(0)
+  const cookieQueue = useRef(Promise.resolve())
+  const updateCookie = useCallback(fn => {
+    const pending = cookieQueue.current.then(fn)
+    cookieQueue.current = pending.catch(() => {})
+    return pending
+  }, [])
   const queryClient = useQueryClient()
   const [user, setUser] = useState(null)
-  const loading = false
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    const id = attempt.current
+    let mounted = true
+    async function restore() {
+      try {
+        const { data } = await authClient.get('/auth/session', { withCredentials: true })
+        if (mounted && id === attempt.current && data.access_token) {
+          tokenStore.set(data.access_token)
+          const me = await authApi.me()
+          if (mounted && id === attempt.current) setUser(me.data)
+        }
+      } finally {
+        if (mounted) setLoading(false)
+      }
+    }
+    restore().catch(() => {})
+    return () => { mounted = false }
+  }, [])
   const [error, setError] = useState(null)
   const login = useCallback(async (email, password) => {
+    const id = ++attempt.current
     setError(null)
     try {
       const res = await authApi.login(email, password)
+      if (id !== attempt.current) return { success: false }
       tokenStore.set(res.data.access_token)
+      await updateCookie(() => id === attempt.current && apiClient.post('/auth/session', null, { withCredentials: true }))
       const meRes = await authApi.me()
+      if (id !== attempt.current) return { success: false }
+      await queryClient.cancelQueries()
+      if (id !== attempt.current) return { success: false }
       queryClient.clear()
       setUser(meRes.data)
       return { success: true, user: meRes.data }
     } catch (err) {
+      if (id !== attempt.current) return { success: false }
       tokenStore.clear()
       const message =
         err.response?.data?.detail ||
@@ -41,23 +73,30 @@ export function AuthProvider({ children }) {
       setError(message)
       return { success: false, error: message }
     }
-  }, [queryClient])
+  }, [queryClient, updateCookie])
 
   const register = useCallback(async (registrationData) => {
+    const id = ++attempt.current
     setError(null)
     try {
       const res = await authApi.register(registrationData)
       // If auto-approved (FARMER / BUYER), tokens are returned
+      if (id !== attempt.current) return { success: false }
       if (res.data.access_token) {
         tokenStore.set(res.data.access_token)
+        await updateCookie(() => id === attempt.current && apiClient.post('/auth/session', null, { withCredentials: true }))
         const meRes = await authApi.me()
+        if (id !== attempt.current) return { success: false }
+        await queryClient.cancelQueries()
+        if (id !== attempt.current) return { success: false }
         queryClient.clear()
         setUser(meRes.data)
-          return { success: true, status: 'APPROVED', user: meRes.data }
+        return { success: true, status: 'APPROVED', user: meRes.data }
       }
       // If pending approval (TRANSPORTER / WAREHOUSE_MANAGER / DRIVER)
       return { success: true, status: res.data.status || 'PENDING_APPROVAL', user: res.data.user }
     } catch (err) {
+      if (id !== attempt.current) return { success: false }
       tokenStore.clear()
       const message =
         err.response?.data?.detail ||
@@ -66,13 +105,17 @@ export function AuthProvider({ children }) {
       setError(message)
       return { success: false, error: message }
     }
-  }, [queryClient])
+  }, [queryClient, updateCookie])
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    ++attempt.current
+    const pending = updateCookie(() => authClient.delete('/auth/session', { withCredentials: true }))
+    void queryClient.cancelQueries()
     tokenStore.clear()
     queryClient.clear()
     setUser(null)
-  }, [queryClient])
+    await pending
+  }, [queryClient, updateCookie])
 
   const hasRole = useCallback(
     (...roles) => {

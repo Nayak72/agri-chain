@@ -1,6 +1,6 @@
 import CarrierProfileGuard from '../../components/common/CarrierProfileGuard'
 import { useQueryClient } from '@tanstack/react-query'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Truck, AlertTriangle, ShieldAlert, CheckCircle2, MapPin, User, ShieldCheck } from 'lucide-react'
@@ -48,12 +48,12 @@ function ShipmentForm() {
   })
   const driversData = driversDataQuery.data
 
-  const bookings = Array.isArray(bookingsData) ? bookingsData : bookingsData?.items || []
+  const bookings = (Array.isArray(bookingsData) ? bookingsData : bookingsData?.items || []).filter(b => b.can_create_shipment !== false)
   const vehicles = Array.isArray(vehiclesData) ? vehiclesData : vehiclesData?.items || []
   const drivers = Array.isArray(driversData) ? driversData : driversData?.items || []
 
   // Available filters
-  const availableDrivers = drivers.filter(d => d.status === 'AVAILABLE' && d.user_id)
+  const availableDrivers = drivers.filter(d => d.assignable)
 
   const [form, setForm] = useState({
     booking_id: '',
@@ -62,7 +62,8 @@ function ShipmentForm() {
     driver_id: '',
   })
 
-  const [selectedBookingDetails, setSelectedBookingDetails] = useState(null)
+  const selectedBookingDetails = bookings.find(b => (b.id || b._id) === form.booking_id)
+  const initialized = useRef(null)
 
   const availableVehicles = vehicles.filter(v => {
     const booking = selectedBookingDetails
@@ -77,7 +78,7 @@ function ShipmentForm() {
   const handleBookingSelect = (bId) => {
     if (!bId) {
       setForm(prev => ({ ...prev, booking_id: '', accepted_quotation_id: '' }))
-      setSelectedBookingDetails(null)
+
       return
     }
     const b = bookings.find(item => (item.id || item._id) === bId || item.booking_id === bId)
@@ -89,15 +90,27 @@ function ShipmentForm() {
         vehicle_id: '',
         accepted_quotation_id: b.accepted_quotation_id || '',
       }))
-      setSelectedBookingDetails(b)
+
     }
   }
 
   useEffect(() => {
-    if (initialBookingId && bookings.length > 0) {
+    if (initialBookingId && initialized.current !== initialBookingId && bookings.length > 0) {
+      initialized.current = initialBookingId
       handleBookingSelect(initialBookingId)
     }
   }, [initialBookingId, bookings])
+
+  useEffect(() => {
+    if (form.vehicle_id && vehiclesDataQuery.isSuccess && !availableVehicles.some(v => v.id === form.vehicle_id)) {
+      setForm(prev => ({ ...prev, vehicle_id: '' }))
+      setError('The selected vehicle is no longer eligible. Select another vehicle.')
+    }
+    if (form.driver_id && driversDataQuery.isSuccess && !availableDrivers.some(d => d.id === form.driver_id)) {
+      setForm(prev => ({ ...prev, driver_id: '' }))
+      setError('The selected driver is no longer available. Select another driver.')
+    }
+  }, [form.vehicle_id, form.driver_id, availableVehicles, availableDrivers, vehiclesDataQuery.isSuccess, driversDataQuery.isSuccess])
 
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value })
@@ -112,7 +125,7 @@ function ShipmentForm() {
       return
     }
 
-    if (!form.booking_id) {
+    if (!selectedBookingDetails) {
       setError('Please select a confirmed freight booking.')
       return
     }
@@ -127,7 +140,7 @@ function ShipmentForm() {
       return
     }
 
-    if (!form.driver_id) {
+    if (!availableDrivers.some(d => d.id === form.driver_id)) {
       setError('Please assign an available commercial driver.')
       return
     }

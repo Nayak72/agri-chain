@@ -34,7 +34,7 @@ export default function FreightBookingCreatePage() {
     queryFn: () => freightBookingsApi.list().then(r => r.data),
   })
   const acceptedOrders = (Array.isArray(poData) ? poData : poData?.items || []).filter(order =>
-    bookingsQuery.isSuccess && !bookingsQuery.data.some(b => b.purchase_order_id === order.id && b.status !== 'CANCELLED'))
+    order.accepted_quantity_kg > 0 && bookingsQuery.isSuccess && !bookingsQuery.data.some(b => b.purchase_order_id === order.id && b.status !== 'CANCELLED'))
 
 
   // Fetch batches

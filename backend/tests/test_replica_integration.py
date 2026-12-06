@@ -107,9 +107,12 @@ async def test_tamper_detection_and_sensor_alert(db):
     shipment_id = (await db.shipments.insert_one({
         "shipment_id": "SHIP-SENSOR", "batch_ids": [str(batch)],
         "status": "IN_TRANSIT", "buyer_id": buyer})).inserted_id
-    for _ in range(4):
-        await sensors.next_reading_endpoint(str(shipment_id), sensors.ReadingRequest(scenario="TEMP_EXCURSION"),
+    run = await sensors.start_simulation(str(shipment_id), sensors.SimulationStart(scenario="TEMP_EXCURSION"), {"role": "ADMIN", "sub": "admin"}, db)
+    for step in range(4):
+        await sensors.next_reading_endpoint(str(shipment_id), sensors.ReadingRequest(session_id=run["simulation_id"], operation_id=str(step)),
                                             {"role": "ADMIN", "sub": "admin"}, db)
+    repeat = await sensors.next_reading_endpoint(str(shipment_id), sensors.ReadingRequest(session_id=run["simulation_id"], operation_id="3"), {"role": "ADMIN", "sub": "admin"}, db)
+    assert repeat["sequence"] == 3 and await db.sensor_readings.count_documents({}) == 4
     alert = await db.sensor_alerts.find_one({"shipment_id": str(shipment_id), "status": "ACTIVE"})
     assert alert and alert["alert_type"] == "TEMPERATURE"
     assert alert["configured_min"] == 7 and alert["configured_max"] == 13
@@ -136,8 +139,10 @@ async def test_concurrent_shipment_vehicle_claim(db):
     })).inserted_id
     driver_ids = []
     for number in (1, 2):
+        driver_user = ObjectId()
+        await db.users.insert_one({"_id": driver_user, "role": "DRIVER", "is_active": True, "is_approved": True})
         driver_ids.append((await db.drivers.insert_one({
-            "transporter_id": str(transporter_id), "driver_id": f"DRV-{number}", "user_id": str(ObjectId()),
+            "transporter_id": str(transporter_id), "driver_id": f"DRV-{number}", "user_id": str(driver_user),
             "status": "AVAILABLE",
         })).inserted_id)
     requests = []
@@ -202,7 +207,7 @@ async def test_partial_delivery_equation_and_asset_release(db):
         received_by="Buyer"), {"role": "BUYER", "sub": buyer}, db)
     assert report.status == "PARTIAL"
     assert (await db.shipments.find_one({"_id": shipment_id}))["status"] == "PARTIALLY_DELIVERED"
-    assert (await db.purchase_orders.find_one({"_id": order_id}))["status"] == "FULFILLED"
+    assert (await db.purchase_orders.find_one({"_id": order_id}))["status"] == "PARTIALLY_FULFILLED"
     assert (await db.vehicles.find_one({"_id": vehicle_id}))["status"] == "AVAILABLE"
     assert (await db.drivers.find_one({"_id": driver_id}))["status"] == "AVAILABLE"
     assert await reconcile(db) == []
@@ -217,7 +222,7 @@ async def test_six_role_lifecycle_and_ledger(db):
     await db.users.insert_many([
         {"_id": ObjectId(admin), "role": "ADMIN", "is_approved": True},
         {"_id": ObjectId(transporter_user), "role": "TRANSPORTER", "is_approved": False},
-        {"_id": ObjectId(driver_user), "role": "DRIVER", "is_approved": True},
+        {"_id": ObjectId(driver_user), "role": "DRIVER", "is_active": True, "is_approved": True},
     ])
     await users.approve_user(transporter_user, {"role": "ADMIN", "sub": admin}, db)
     assert (await db.users.find_one({"_id": ObjectId(transporter_user)}))["is_approved"]
@@ -391,6 +396,7 @@ async def test_demo_seed_idempotent_and_preserves_existing_data(db, monkeypatch)
 @pytest.mark.parametrize("status,usable,damaged,expected", [
     ("CANCELLED", 60, 20, 60),
     ("CANCELLED", 0, 100, 0),
+    ("CANCELLED", 0, 0, 0),
     ("PARTIALLY_DELIVERED", 10, 0, 10),
 ])
 async def test_only_inspected_usable_returns_become_sellable(db, status, usable, damaged, expected):
@@ -414,10 +420,19 @@ async def test_only_inspected_usable_returns_become_sellable(db, status, usable,
         "actual_dispatch_time": datetime.now(timezone.utc), "loaded_weight_kg": 100,
     })
     if status == "PARTIALLY_DELIVERED":
-        await db.delivery_reports.insert_one({"shipment_id": str(shipment_id), "delivered_quantity_kg": 90})
+        await db.delivery_reports.insert_one({"shipment_id": str(shipment_id), "delivered_quantity_kg": 90, "missing_quantity_kg": 6})
         await db.purchase_orders.update_one({"_id": ObjectId(order.id)}, {"$set": {"status": "FULFILLED"}})
+    if status == "PARTIALLY_DELIVERED":
+        from app.core.exceptions import ValidationError
+        with pytest.raises(ValidationError, match="document any recovery"):
+            await shipments.receive_partial_shipment_return(str(shipment_id),
+                shipments.ShipmentPartialReturn(inspected_usable=True, usable_quantity_kg=usable, condition="Graded", received_by="Inspector"),
+                {"role": "WAREHOUSE_MANAGER", "sub": manager}, db)
     receipt = await shipments.receive_partial_shipment_return(str(shipment_id),
-        shipments.ShipmentPartialReturn(usable_quantity_kg=usable, damaged_quantity_kg=damaged,
+        shipments.ShipmentPartialReturn(inspected_usable=True, usable_quantity_kg=usable, damaged_quantity_kg=damaged,
+            recovered_quantity_kg=6 if status == "PARTIALLY_DELIVERED" else 0,
+            recovery_reason="Recovered sealed crate from vehicle" if status == "PARTIALLY_DELIVERED" else None,
+            missing_quantity_kg=100-usable-damaged if status == "CANCELLED" else 0,
             received_by="Warehouse inspector", condition="Graded on arrival"),
         {"role": "WAREHOUSE_MANAGER", "sub": manager}, db)
     if status == "CANCELLED":
@@ -686,7 +701,7 @@ async def test_shipment_arrival_and_cancellation_stop_simulations_and_reconcile(
     sid1 = ctx1["shipment_id"]
     sess1 = await sensors.start_simulation(
         sid1,
-        sensors.SimulationStart(scenario="TEMP_EXCURSION", playback_speed=60, auto_play=True),
+        sensors.SimulationStart(scenario="TEMP_EXCURSION", playback_speed=60, auto_play=False),
         ctx1["driver"],
         db,
     )
@@ -758,3 +773,91 @@ async def test_shipment_arrival_and_cancellation_stop_simulations_and_reconcile(
 
     assert (await verify_ledger_integrity(db))["valid"]
     assert await reconcile(db) == []
+
+
+async def test_confirmed_booking_replacement_preserves_reservation(db):
+    from app.api.v1.endpoints import freight_bookings as freight
+
+    farmer, manager, buyer, wh, batch = await stock_fixture(db)
+    await receive(db, manager, wh, batch)
+    actor = {"role": "BUYER", "sub": buyer}
+    order = await purchase_orders.create_purchase_order(
+        purchase_orders.PurchaseOrderCreate(produce_type="TOMATO", batch_id=str(batch),
+            requested_quantity_kg=80, unit_price_paise=100, preferred_delivery_date=date.today()+timedelta(days=3)), actor, db)
+    await purchase_orders.accept_purchase_order(order.id, {"role": "FARMER", "sub": farmer}, db)
+    request = freight.FreightBookingCreate(
+        purchase_order_id=order.id, batch_ids=[str(batch)], cargo_quantity_kg=80, package_count=4,
+        pickup_city="Nashik", pickup_state="Maharashtra", destination_city="Pune", destination_state="Maharashtra",
+        requested_pickup_date=date.today()+timedelta(days=1), required_delivery_date=date.today()+timedelta(days=2),
+        preferred_vehicle_category="REFRIGERATED_TRUCK", refrigeration_required=True, temperature_min=8, temperature_max=11)
+    booking = await freight.create_freight_booking(request, actor, db)
+    quote = await db.freight_quotations.insert_one({"booking_id": booking.id, "status": "ACCEPTED"})
+    await db.freight_bookings.update_one({"_id": ObjectId(booking.id)}, {"$set": {"status": "CONFIRMED", "accepted_quotation_id": str(quote.inserted_id)}})
+    shipment = await db.shipments.insert_one({"booking_id": booking.id, "status": "LOADED"})
+    with pytest.raises(ConflictError):
+        await freight.cancel_freight_booking(booking.id, actor, db)
+    await db.shipments.update_one({"_id": shipment.inserted_id}, {"$set": {"status": "CANCELLED"}})
+    before = await db.inventory_items.find_one({})
+    assert (await freight.cancel_freight_booking(booking.id, actor, db)).status == "CANCELLED"
+    assert (await db.freight_quotations.find_one({}))["status"] == "REJECTED"
+    assert (await db.purchase_orders.find_one({}))["accepted_quantity_kg"] == 80
+    assert (await db.inventory_items.find_one({}))["available_g"] == before["available_g"]
+    assert (await freight.create_freight_booking(request, actor, db)).id != booking.id
+    assert (await verify_ledger_integrity(db))["valid"]
+
+
+async def test_suspended_carrier_reads_history_admin_completes_shipment(db):
+    from app.api.v1.endpoints import shipments
+    ctx = await _simulator_shipment_fixture(db)
+    user, sid = ctx["transporter"], ctx["shipment_id"]
+    await db.transporters.update_one({"user_id": user["sub"]}, {"$set": {"is_active": False}})
+    response = await shipments.get_shipment(sid, user, db)
+    assert not any(response.allowed_actions.values())
+    with pytest.raises(ForbiddenError):
+        await sensors.start_simulation(sid, sensors.SimulationStart(scenario="NORMAL"), user, db)
+    with pytest.raises(ForbiddenError):
+        await shipments.arrive_at_destination(sid, user, db)
+    assert (await shipments.arrive_at_destination(sid, {"role": "ADMIN", "sub": str(ObjectId())}, db)).status == "ARRIVED_AT_DESTINATION"
+
+
+async def test_expiry_blocks_new_order_and_reservation_but_preserves_stock(db):
+    from app.services.inventory_service import effective_inventory_status
+    farmer, manager, buyer, wh, batch = await stock_fixture(db)
+    await receive(db, manager, wh, batch)
+    request = purchase_orders.PurchaseOrderCreate(produce_type="TOMATO", batch_id=str(batch),
+        requested_quantity_kg=50, unit_price_paise=100, preferred_delivery_date=date.today()+timedelta(days=2))
+    actor = {"role": "BUYER", "sub": buyer}
+    order = await purchase_orders.create_purchase_order(request, actor, db)
+    expired = (date.today() - timedelta(days=1)).isoformat()
+    for coll in [db.produce_batches, db.inventory_items]:
+        await coll.update_one({}, {"$set": {"estimated_shelf_life_end": expired}})
+    with pytest.raises(ConflictError, match="expired"):
+        await purchase_orders.create_purchase_order(request, actor, db)
+    with pytest.raises(ConflictError, match="expired"):
+        await purchase_orders.accept_purchase_order(order.id, {"role": "FARMER", "sub": farmer}, db)
+    stock = await db.inventory_items.find_one({})
+    assert effective_inventory_status(stock) == "EXPIRED"
+    assert stock["available_g"] == 100000
+    assert (await db.purchase_orders.find_one({}))["status"] == "PLACED"
+
+
+async def test_concurrent_manual_retry_and_playback_controller(db):
+    ctx = await _simulator_shipment_fixture(db)
+    sid, creator = ctx["shipment_id"], ctx["driver"]
+    session = await sensors.start_simulation(sid, sensors.SimulationStart(scenario="NORMAL"), creator, db)
+    simulation_id = session["simulation_id"]
+    request = sensors.ReadingRequest(session_id=simulation_id, operation_id="manual-1")
+    replies = await asyncio.gather(*(sensors.next_reading_endpoint(sid, request, creator, db) for _ in range(2)))
+    assert replies[0]["reading_id"] == replies[1]["reading_id"]
+    assert await db.sensor_readings.count_documents({"simulation_id": simulation_id}) == 1
+    controller = ctx["transporter"]
+    updated = await sensors.control_simulation(sid, simulation_id, "auto-start", controller, db)
+    assert updated["auto_play_started_by"] == controller["sub"]
+    assert updated["created_by"] == creator["sub"]
+    with pytest.raises(ConflictError, match="automatic playback"):
+        await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=simulation_id,
+            operation_id="manual-2"), creator, db)
+    await sensors.control_simulation(sid, simulation_id, "auto-stop", controller, db)
+    reply = await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=simulation_id,
+        operation_id="manual-2"), creator, db)
+    assert reply["sequence"] == 1

@@ -1,7 +1,7 @@
 import time
 from datetime import datetime, timezone
 from typing import Optional, Union
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
 from bson import ObjectId
@@ -178,3 +178,26 @@ async def get_current_user_info(current_user: dict = Depends(get_current_user), 
         raise UnauthorizedError("User not found")
     
     return UserResponse(**_user_payload(user))
+
+
+@router.post("/session")
+async def remember_session(request: Request, response: Response, current_user: dict = Depends(get_current_user)):
+    token = request.headers["Authorization"].split(" ", 1)[1]
+    response.set_cookie("agri_session", token, httponly=True, secure=request.url.scheme == "https" or
+                        request.headers.get("x-forwarded-proto") == "https", samesite="strict", path="/api/v1/auth/session")
+    return {"saved": True}
+
+
+@router.get("/session")
+async def restore_session(request: Request, response: Response):
+    from app.core.security import decode_token
+    token = request.cookies.get("agri_session")
+    claims = decode_token(token) if token else None
+    response.headers["Cache-Control"] = "no-store"
+    return {"access_token": token if claims and claims.get("type") == "access" else None}
+
+
+@router.delete("/session")
+async def forget_session(response: Response):
+    response.delete_cookie("agri_session", path="/api/v1/auth/session")
+    return {"saved": False}

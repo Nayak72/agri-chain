@@ -120,7 +120,7 @@ async def create_vehicle(
 @router.get("", response_model=List[VehicleResponse])
 async def list_vehicles(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     transporter_id: Optional[str] = None,
     category: Optional[VehicleCategory] = None,
     status: Optional[VehicleStatus] = None,

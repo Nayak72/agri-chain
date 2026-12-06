@@ -58,11 +58,12 @@ export function Topbar({ onOpenMobile }) {
 
   const handleLogout = async () => {
     setIsLoggingOut(true)
+    const pending = logout()
+    navigate('/login', { replace: true })
     try {
-      await logout()
+      await pending
     } finally {
       setIsLoggingOut(false)
-      navigate('/login')
     }
   }
 

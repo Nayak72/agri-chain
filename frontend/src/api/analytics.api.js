@@ -2,21 +2,21 @@ import apiClient from './client'
 
 export const analyticsApi = {
   workspace: () => apiClient.get('/analytics/workspace'),
-  dashboard: () =>
-    apiClient.get('/analytics/dashboard'),
+  dashboard: (config) =>
+    apiClient.get('/analytics/dashboard', config),
 
   shipments: (params) =>
     apiClient.get('/analytics/shipments', { params }),
 
-  fleet: () =>
-    apiClient.get('/analytics/fleet'),
+  fleet: (config) =>
+    apiClient.get('/analytics/fleet', config),
 
-  freight: () =>
-    apiClient.get('/analytics/freight'),
+  freight: (config) =>
+    apiClient.get('/analytics/freight', config),
 
-  quality: () =>
-    apiClient.get('/analytics/quality'),
+  quality: (config) =>
+    apiClient.get('/analytics/quality', config),
 
-  coldChain: () =>
-    apiClient.get('/analytics/cold-chain'),
+  coldChain: (config) =>
+    apiClient.get('/analytics/cold-chain', config),
 }

@@ -7,7 +7,7 @@ from bson import ObjectId
 
 from app.db.mongodb import get_database
 from app.core.permissions import get_current_admin_user
-from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError
+from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
 from app.core.constants import UserRole, LedgerEventType
 from app.db.unit_of_work import run_in_txn
 from app.services.ledger_service import append_ledger_block
@@ -42,7 +42,7 @@ class UserListResponse(BaseModel):
 @router.get("", response_model=UserListResponse)
 async def list_users(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     role: Optional[UserRole] = None,
     is_active: Optional[bool] = None,
     search: Optional[str] = None,
@@ -139,6 +139,21 @@ async def update_user(
         role_changed = 'role' in update_data and update_data['role'] != target_role
         if role_changed and (user_id == current_user['sub'] or target_role == UserRole.ADMIN or update_data['role'] == UserRole.ADMIN):
             raise ForbiddenError("Administrator roles cannot be assigned or changed through this operation")
+        if role_changed:
+            resource_checks = (
+                (db.farms, {"farmer_id": user_id}),
+                (db.warehouses, {"manager_id": user_id}),
+                (db.transporters, {"user_id": user_id}),
+                (db.drivers, {"user_id": user_id}),
+                (db.purchase_orders, {"$or": [{"buyer_id": user_id}, {"seller_id": user_id}],
+                                      "status": {"$in": ["PLACED", "ACCEPTED"]}}),
+                (db.shipments, {"$or": [{"buyer_id": user_id}, {"farmer_id": user_id}, {"driver_user_id": user_id}],
+                                "status": {"$in": ["DRIVER_ASSIGNED", "LOADED", "DISPATCHED", "IN_TRANSIT", "ARRIVED_AT_DESTINATION", "OUT_FOR_DELIVERY"]}}),
+                (db.simulation_sessions, {"created_by": user_id, "state": {"$in": ["RUNNING", "PAUSED"]}}),
+            )
+            for collection, query in resource_checks:
+                if await collection.find_one(query, {"_id": 1}, session=session):
+                    raise ConflictError("Reassign or close the user's operational resources before changing their role")
         if update_data.get('is_active') is False and (user_id == current_user['sub'] or target_role == UserRole.ADMIN):
             raise ForbiddenError("Administrator accounts cannot be deactivated through this operation")
         before = {key: target.get(key) for key in update_data}

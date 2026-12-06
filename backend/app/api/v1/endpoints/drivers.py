@@ -1,3 +1,5 @@
+from app.core.access import claim_operational_user
+from app.db.unit_of_work import run_in_txn
 import hashlib
 import secrets
 from fastapi import APIRouter, Depends, Query
@@ -40,6 +42,7 @@ class LinkDriverUserRequest(BaseModel):
 
 
 class DriverResponse(BaseModel):
+    assignable: bool = False
     id: str
     driver_id: str
     transporter_id: str
@@ -112,7 +115,7 @@ async def create_driver(
 @router.get("", response_model=List[DriverResponse])
 async def list_drivers(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     transporter_id: Optional[str] = None,
     status: Optional[DriverStatus] = None,
     current_user: dict = Depends(get_current_user),
@@ -142,7 +145,12 @@ async def list_drivers(
         add_text_search(query, q, 'name', 'phone', 'city')
 
     drivers = await db.drivers.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    return [to_response(DriverResponse, d) for d in drivers]
+    user_ids = [ObjectId(d["user_id"]) for d in drivers if ObjectId.is_valid(d.get("user_id"))]
+    users = await db.users.find({"_id": {"$in": user_ids}, "role": UserRole.DRIVER.value,
+                                 "is_active": True, "is_approved": True}, {"_id": 1}).to_list(None)
+    eligible = {str(user["_id"]) for user in users}
+    return [to_response(DriverResponse, {**driver, "assignable": driver.get("status") == "AVAILABLE"
+                                        and driver.get("user_id") in eligible}) for driver in drivers]
 
 
 @router.get("/{driver_id}", response_model=DriverResponse)
@@ -229,12 +237,14 @@ async def link_driver_user(
         raise ConflictError(f"This user account is already linked to driver {existing_link['driver_id']}")
     
     now = datetime.now(timezone.utc)
-    claim = await db.drivers.update_one(
-        {"_id": driver["_id"], "user_id": {"$in": [None, body.user_id]}},
-        {"$set": {"user_id": body.user_id, "updated_at": now}}
-    )
-    
-    if not claim.matched_count:
-        raise ConflictError("Driver account link has changed")
+    async def transaction(session):
+        await claim_operational_user(db, body.user_id, ["DRIVER"], session)
+        claim = await db.drivers.update_one(
+            {"_id": driver["_id"], "user_id": {"$in": [None, body.user_id]}},
+            {"$set": {"user_id": body.user_id, "updated_at": now}}, session=session)
+        if not claim.matched_count:
+            raise ConflictError("Driver account link has changed")
+
+    await run_in_txn(transaction)
     updated = await db.drivers.find_one({"_id": driver["_id"]})
     return to_response(DriverResponse, updated)

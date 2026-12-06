@@ -6,11 +6,13 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 // In-memory access token store (never in localStorage for security)
 let _accessToken = null
+let generation = 0
 
 export const tokenStore = {
+  generation: () => generation,
   get: () => _accessToken,
-  set: (token) => { _accessToken = token },
-  clear: () => { _accessToken = null },
+  set: (token) => { _accessToken = token; generation += 1 },
+  clear: () => { _accessToken = null; generation += 1 },
 }
 
 // Dedicated client for unauthenticated auth endpoints (allows cold-start wake-up).
@@ -34,6 +36,7 @@ export const apiClient = axios.create({
 // Request interceptor: attach Bearer token
 apiClient.interceptors.request.use(
   (config) => {
+    config.authGeneration = generation
     const token = tokenStore.get()
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
@@ -44,9 +47,12 @@ apiClient.interceptors.request.use(
 )
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (response.config.authGeneration !== generation) throw new axios.CanceledError("Session changed")
+    return response
+  },
   (error) => {
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && error.config?.authGeneration === generation) {
       tokenStore.clear()
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.href = '/login'

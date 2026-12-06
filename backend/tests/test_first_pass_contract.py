@@ -100,6 +100,7 @@ async def test_partial_delivery_writes_report_and_releases_resources(monkeypatch
     db.purchase_orders.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
     db.vehicles.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
     db.drivers.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
+    db.sensor_alerts.count_documents = AsyncMock(return_value=0)
     db.delivery_reports.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
     ledger = AsyncMock()
     monkeypatch.setattr(delivery, "run_in_txn", lambda callback: callback(object()))
@@ -112,8 +113,24 @@ async def test_partial_delivery_writes_report_and_releases_resources(monkeypatch
     )
     assert report["status"] == "PARTIAL"
     assert db.shipments.update_one.await_args.args[1]["$set"]["status"] == "PARTIALLY_DELIVERED"
-    assert db.purchase_orders.update_one.await_args.args[1]["$set"]["status"] == "FULFILLED"
+    assert db.purchase_orders.update_one.await_args.args[1]["$set"]["status"] == "PARTIALLY_FULFILLED"
     assert db.vehicles.update_one.await_args.args[1]["$set"]["status"] == "AVAILABLE"
     assert db.drivers.update_one.await_args.args[1]["$set"]["status"] == "AVAILABLE"
     assert len(ledger.await_args.kwargs["payload"]["report_sha256"]) == 64
     db.inventory_items.update_one.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unreviewed_cold_chain_alert_prevents_delivery(monkeypatch):
+    from app.api.v1.endpoints import delivery
+    shipment_id = ObjectId()
+    db = MagicMock()
+    db.shipments.find_one = AsyncMock(return_value={
+        "_id": shipment_id, "buyer_id": "buyer", "status": "OUT_FOR_DELIVERY", "loaded_weight_kg": 100,
+    })
+    db.sensor_alerts.count_documents = AsyncMock(return_value=1)
+    monkeypatch.setattr(delivery, "run_in_txn", lambda callback: callback(object()))
+    with pytest.raises(ValidationError, match="unresolved cold-chain"):
+        await confirm_delivery(str(shipment_id), ConfirmDeliveryRequest(delivered_quantity_kg=100, received_by="Buyer"),
+                               {"role": UserRole.BUYER, "sub": "buyer"}, db)
+    db.delivery_reports.insert_one.assert_not_called()

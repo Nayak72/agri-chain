@@ -156,7 +156,8 @@ export default function OrderDetailPage() {
 
               {bookingQuery.isError && <p role="alert">Unable to load freight bookings. <button onClick={() => bookingQuery.refetch()}>Retry</button></p>}
               {booking && <Button onClick={() => navigate(`/freight-bookings/${booking.id}`)}>View freight booking</Button>}
-              {order.status === 'ACCEPTED' && bookingQuery.isSuccess && !booking && (
+              {order.status === 'ACCEPTED' && order.accepted_quantity_kg === 0 && <p>No usable cargo remains reserved. Close the order after reconciling its shipment.</p>}
+              {order.status === 'ACCEPTED' && order.accepted_quantity_kg > 0 && bookingQuery.isSuccess && !booking && (
                 <Button
                   variant="primary"
                   size="sm"
@@ -175,7 +176,8 @@ export default function OrderDetailPage() {
                 </Button>
               )}
 
-              {['PLACED', 'ACCEPTED'].includes(order.status) && isBuyer && (
+              {isBuyer && order.cancellation_blocker && <p>{order.cancellation_blocker}</p>}
+              {!order.cancellation_blocker && ['PLACED', 'ACCEPTED'].includes(order.status) && isBuyer && (
                 <Button
                   variant="outline"
                   size="sm"

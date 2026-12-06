@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import { useSearchParams, useLocation, Link } from 'react-router-dom'
+import { tokenStore } from '../../api/client'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Thermometer,
@@ -124,19 +125,27 @@ export default function ColdChainPage() {
   const [activeAlertModal, setActiveAlertModal] = useState(null)
   const [correctiveAction, setCorrectiveAction] = useState('')
 
+  const [historySession, setHistorySession] = useState('current')
+  const [alertStatus, setAlertStatus] = useState('ACTIVE')
+  const [alertPage, setAlertPage] = useState(1)
+  const [readingPage, setReadingPage] = useState(1)
+  const viewRef = useRef(null)
+  const retryReading = useRef(null)
   const msgTimerRef = useRef(null)
   const lastTelemetryDurationRef = useRef(1500)
   const prevActiveSessionIdRef = useRef(null)
   const inFlightMutationRef = useRef(false)
 
   const triggerMutation = (mutation, variables) => {
-    if (inFlightMutationRef.current) return
-    inFlightMutationRef.current = true
-    mutation.mutate(variables)
+    if (inFlightMutationRef.current?.view === viewRef.current) return
+    const operation = { id: crypto.randomUUID(), view: viewRef.current }
+    inFlightMutationRef.current = operation
+    mutation.mutate({ ...variables, view: operation.view, operationId: operation.id, generation: tokenStore.generation() })
   }
 
   useEffect(() => {
     return () => {
+      viewRef.current = null
       if (msgTimerRef.current) clearTimeout(msgTimerRef.current)
     }
   }, [])
@@ -206,15 +215,17 @@ export default function ColdChainPage() {
       const res = await shipmentsApi.get(requestedId, { signal })
       return res.data
     },
-    enabled: Boolean(requestedId && !matchedFromLists && listResolutionSettled),
+    enabled: Boolean(requestedId && listResolutionSettled),
+    initialData: matchedFromLists || undefined,
+    refetchInterval: query => ['DELIVERED', 'PARTIALLY_DELIVERED', 'DELIVERY_REJECTED', 'CANCELLED'].includes(query.state.data?.status) ? false : 12_000,
     staleTime: 20_000,
     retry: isQueryRetryable,
   })
 
   const selectedShipment = useMemo(() => {
     if (requestedId) {
-      if (matchedFromLists) return matchedFromLists
       if (requestedShipmentQuery.data) return requestedShipmentQuery.data
+      if (matchedFromLists) return matchedFromLists
       return null
     }
     return activeShipments[0] || historicalShipments[0] || null
@@ -317,9 +328,9 @@ export default function ColdChainPage() {
         selectedShipment?.status !== 'IN_TRANSIT' ||
         (capabilities && !capabilities.automatic_simulation_available)
       ) {
-        return false
+        return selectedShipment?.status === 'IN_TRANSIT' || current ? 7_500 : false
       }
-      return Math.min(10_000, Math.max(2_500, Math.round(lastTelemetryDurationRef.current * 2)))
+      return Math.min(5_000, Math.max(2_500, Math.round(lastTelemetryDurationRef.current * 2)))
     },
   })
 
@@ -365,18 +376,30 @@ export default function ColdChainPage() {
   }, [isAutoPlaying, capabilities])
 
   // 6. Sensor readings (independent query)
+  const view = JSON.stringify([user?.id, selectedShipmentId])
+  viewRef.current = view
+  const filterSession = historySession === 'current' ? activeSession?.simulation_id : historySession === 'all' ? null : historySession
+  useEffect(() => {
+    setHistorySession('current')
+    setReadingPage(1)
+    setAlertPage(1)
+    setActionError(null)
+    setSuccessMsg(null)
+    setActiveAlertModal(null)
+    setCorrectiveAction('')
+  }, [view])
   const readingsQuery = useQuery({
-    queryKey: ['cold-chain', 'readings', selectedShipmentId],
+    queryKey: ['cold-chain', 'readings', selectedShipmentId, filterSession || 'all', readingPage],
     queryFn: async ({ signal }) => {
       const start = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      const res = await sensorsApi.readings(selectedShipmentId, { page_size: 60 }, { signal })
+      const res = await sensorsApi.readings(selectedShipmentId, { page_size: 60, page: readingPage, ...(filterSession ? { simulation_id: filterSession } : {}) }, { signal })
       const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - start
       if (Number.isFinite(elapsed) && elapsed >= 0) {
         lastTelemetryDurationRef.current = elapsed
       }
       return res.data
     },
-    enabled: Boolean(selectedShipmentId),
+    enabled: Boolean(selectedShipmentId) && !sessionsQuery.isPending,
     staleTime: 5_000,
     retry: isQueryRetryable,
     refetchInterval: adaptivePollingMs,
@@ -384,10 +407,10 @@ export default function ColdChainPage() {
 
   // 7. Sensor alerts (independent query, structural sharing preserves severity escalation)
   const alertsQuery = useQuery({
-    queryKey: ['cold-chain', 'alerts', selectedShipmentId],
+    queryKey: ['cold-chain', 'alerts', selectedShipmentId, alertStatus, alertPage],
     queryFn: async ({ signal }) => {
-      const res = await sensorsApi.alerts(selectedShipmentId, { page_size: 20 }, { signal })
-      return res.data
+      const res = await sensorsApi.alerts(selectedShipmentId, { page_size: 20, status: alertStatus, page: alertPage }, { signal })
+      return { items: res.data, activeCount: Number(res.headers?.["x-active-count"] ?? NaN) }
     },
     enabled: Boolean(selectedShipmentId),
     staleTime: 5_000,
@@ -420,7 +443,7 @@ export default function ColdChainPage() {
   const readings = parsedReadings.readings
 
   const parsedAlerts = useMemo(
-    () => (alertsQuery.data !== undefined ? normalizeAlerts(alertsQuery.data) : { alerts: [], malformed: false }),
+    () => (alertsQuery.data !== undefined ? normalizeAlerts(alertsQuery.data.items) : { alerts: [], malformed: false }),
     [alertsQuery.data]
   )
   const alerts = parsedAlerts.alerts
@@ -446,6 +469,24 @@ export default function ColdChainPage() {
     return base
   }, [displayedPlaybackSpeed])
 
+  const isCurrentOperation = variables =>
+    variables.generation === tokenStore.generation() && variables.view === viewRef.current &&
+    inFlightMutationRef.current?.id === variables.operationId
+
+  const applyCompletion = (variables, shipmentId) => {
+    if (isCurrentOperation(variables)) return true
+    if (variables.generation === tokenStore.generation() && viewRef.current) {
+      for (const resource of ['sessions', 'readings', 'alerts']) {
+        queryClient.invalidateQueries({ queryKey: ['cold-chain', resource, shipmentId] })
+      }
+    }
+    return false
+  }
+
+  const finishOperation = (_, error, variables) => {
+    if (inFlightMutationRef.current?.id === variables.operationId) inFlightMutationRef.current = null
+  }
+
   // Mutations (non-idempotent actions: retry: false)
   const startSessionMutation = useMutation({
     retry: false,
@@ -457,7 +498,8 @@ export default function ColdChainPage() {
       })
       return { session: res.data, shipmentId, autoPlay }
     },
-    onSuccess: ({ session, shipmentId, autoPlay }) => {
+    onSuccess: ({ session, shipmentId, autoPlay }, variables) => {
+      if (!applyCompletion(variables, shipmentId)) return
       setActionError(null)
       queryClient.setQueryData(['cold-chain', 'sessions', shipmentId], prev => {
         const list = Array.isArray(prev) ? prev.filter(s => s.simulation_id !== session.simulation_id) : []
@@ -471,6 +513,7 @@ export default function ColdChainPage() {
       queryClient.invalidateQueries({ queryKey: ['cold-chain', 'alerts', shipmentId] })
     },
     onError: (err, variables) => {
+      if (!isCurrentOperation(variables)) return
       const parsed = getApiError(err, 'Failed to start simulation')
       setActionError(parsed.message)
       if (err?.response?.status === 409 && variables?.shipmentId) {
@@ -478,9 +521,7 @@ export default function ColdChainPage() {
         queryClient.invalidateQueries({ queryKey: ['cold-chain', 'active-shipments'] })
       }
     },
-    onSettled: () => {
-      inFlightMutationRef.current = false
-    },
+    onSettled: finishOperation,
   })
 
   const controlSessionMutation = useMutation({
@@ -489,7 +530,8 @@ export default function ColdChainPage() {
       const res = await sensorsApi.controlSession(shipmentId, simulationId, action)
       return { session: res.data, shipmentId, action }
     },
-    onSuccess: ({ session, shipmentId, action }) => {
+    onSuccess: ({ session, shipmentId, action }, variables) => {
+      if (!applyCompletion(variables, shipmentId)) return
       setActionError(null)
       if (session && session.simulation_id) {
         queryClient.setQueryData(['cold-chain', 'sessions', shipmentId], prev => {
@@ -514,6 +556,7 @@ export default function ColdChainPage() {
       queryClient.invalidateQueries({ queryKey: ['cold-chain', 'alerts', shipmentId] })
     },
     onError: (err, variables) => {
+      if (!isCurrentOperation(variables)) return
       const parsed = getApiError(err, 'Simulation control failed')
       setActionError(parsed.message)
       if (err?.response?.status === 409 && variables?.shipmentId) {
@@ -522,21 +565,23 @@ export default function ColdChainPage() {
         queryClient.invalidateQueries({ queryKey: ['cold-chain', 'shipment', variables.shipmentId] })
       }
     },
-    onSettled: () => {
-      inFlightMutationRef.current = false
-    },
+    onSettled: finishOperation,
   })
 
   const nextReadingMutation = useMutation({
     retry: false,
     mutationFn: async ({ shipmentId, scenario, sessionId }) => {
-      const res = await sensorsApi.nextReading(shipmentId, scenario, sessionId)
+      const key = JSON.stringify([view, shipmentId, sessionId])
+      if (retryReading.current?.key !== key) retryReading.current = { key, id: crypto.randomUUID() }
+      const res = await sensorsApi.nextReading(shipmentId, scenario, sessionId, {}, retryReading.current.id)
+      if (retryReading.current?.key === key) retryReading.current = null
       return { reading: res.data, shipmentId, sessionId }
     },
-    onSuccess: ({ reading, shipmentId, sessionId }) => {
+    onSuccess: ({ reading, shipmentId, sessionId }, variables) => {
+      if (!applyCompletion(variables, shipmentId)) return
       setActionError(null)
       if (reading && typeof reading === 'object') {
-        queryClient.setQueryData(['cold-chain', 'readings', shipmentId], prev => {
+        queryClient.setQueryData(['cold-chain', 'readings', shipmentId, sessionId || 'all', 1], prev => {
           const list = Array.isArray(prev) ? prev : []
           if (reading.reading_id && list.some(r => r.reading_id === reading.reading_id)) {
             return list
@@ -566,6 +611,7 @@ export default function ColdChainPage() {
       queryClient.invalidateQueries({ queryKey: ['cold-chain', 'sessions', shipmentId] })
     },
     onError: (err, variables) => {
+      if (!isCurrentOperation(variables)) return
       const parsed = getApiError(err, 'Failed to trigger single reading')
       setActionError(parsed.message)
       if (err?.response?.status === 409 && variables?.shipmentId) {
@@ -573,9 +619,7 @@ export default function ColdChainPage() {
         queryClient.invalidateQueries({ queryKey: ['cold-chain', 'active-shipments'] })
       }
     },
-    onSettled: () => {
-      inFlightMutationRef.current = false
-    },
+    onSettled: finishOperation,
   })
 
   const acknowledgeAlertMutation = useMutation({
@@ -584,17 +628,17 @@ export default function ColdChainPage() {
       const res = await sensorsApi.acknowledgeAlert(alertId)
       return { data: res.data, shipmentId }
     },
-    onSuccess: ({ shipmentId }) => {
+    onSuccess: ({ shipmentId }, variables) => {
+      if (!applyCompletion(variables, shipmentId)) return
       setActionError(null)
       showSuccessBanner('Alert acknowledged')
       queryClient.invalidateQueries({ queryKey: ['cold-chain', 'alerts', shipmentId] })
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (!isCurrentOperation(variables)) return
       setActionError(getApiError(err, 'Failed to acknowledge alert').message)
     },
-    onSettled: () => {
-      inFlightMutationRef.current = false
-    },
+    onSettled: finishOperation,
   })
 
   const resolveAlertMutation = useMutation({
@@ -603,19 +647,19 @@ export default function ColdChainPage() {
       const res = await sensorsApi.resolveAlert(alertId, { corrective_action: actionText })
       return { data: res.data, shipmentId }
     },
-    onSuccess: ({ shipmentId }) => {
+    onSuccess: ({ shipmentId }, variables) => {
+      if (!applyCompletion(variables, shipmentId)) return
       setActionError(null)
       setActiveAlertModal(null)
       setCorrectiveAction('')
       showSuccessBanner('Alert resolved and ledger entry logged', 3000)
       queryClient.invalidateQueries({ queryKey: ['cold-chain', 'alerts', shipmentId] })
     },
-    onError: (err) => {
+    onError: (err, variables) => {
+      if (!isCurrentOperation(variables)) return
       setActionError(getApiError(err, 'Failed to update alert').message)
     },
-    onSettled: () => {
-      inFlightMutationRef.current = false
-    },
+    onSettled: finishOperation,
   })
 
   const handleRefreshAll = () => {
@@ -642,17 +686,13 @@ export default function ColdChainPage() {
   }
 
   const hasSimulatePermission = can('sensors:simulate')
-  const canSimulateSelected = isSimulateEligible(selectedShipment, hasSimulatePermission)
+  const canSimulateSelected = capabilities?.manual_simulation_available !== false && isSimulateEligible(selectedShipment, hasSimulatePermission)
   const workerSupported = capabilities ? Boolean(capabilities.automatic_simulation_available) : false
   const workerUnavailable = Boolean(capabilities && !capabilities.automatic_simulation_available)
   const backendCapabilitiesError = capabilitiesQuery.isError
 
-  const isMutating =
-    startSessionMutation.isPending ||
-    controlSessionMutation.isPending ||
-    nextReadingMutation.isPending ||
-    acknowledgeAlertMutation.isPending ||
-    resolveAlertMutation.isPending
+  const isMutating = [startSessionMutation, controlSessionMutation, nextReadingMutation,
+    acknowledgeAlertMutation, resolveAlertMutation].some(m => m.isPending && m.variables?.view === view)
 
   const anyTelemetryFetching =
     readingsQuery.isFetching || alertsQuery.isFetching || sessionsQuery.isFetching
@@ -1029,7 +1069,7 @@ export default function ColdChainPage() {
 
         {workerUnavailable && (
           <div className="rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900">
-            Automatic background playback is currently unavailable ({capabilities?.transactions_supported === false ? 'MongoDB replica-set transactions are disabled' : 'simulation worker is not running'}). Manual reading simulation remains available.
+            Automatic background playback is currently unavailable ({capabilities?.transactions_supported === false ? 'MongoDB replica-set transactions are disabled' : 'simulation worker is not running'}). {capabilities?.manual_simulation_available && 'Manual reading simulation remains available.'}
           </div>
         )}
 
@@ -1194,7 +1234,7 @@ export default function ColdChainPage() {
                   </>
                 )}
 
-                {(!activeSession || activeSession.state === 'RUNNING') && (
+                {(activeSession?.state === 'RUNNING' && !activeSession.auto_play) && (
                   <button
                     type="button"
                     onClick={() =>
@@ -1253,7 +1293,7 @@ export default function ColdChainPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 text-stone-500 text-xs font-mono uppercase mb-2">
             <span className="flex items-center gap-1.5 font-semibold">
               <Thermometer className="h-4 w-4 text-[#244634]" />
-              Temperature
+              {activeSession?.monitoring_mode === 'ENVIRONMENTAL' ? 'Environmental temperature' : 'Temperature'}
             </span>
             {latestReading?.status && (
               <span
@@ -1326,7 +1366,7 @@ export default function ColdChainPage() {
             <span className="text-[10px] text-stone-400 font-mono">Ledger-Backed</span>
           </div>
           <div className="text-2xl font-bold font-mono text-rose-700">
-            {alerts.filter(a => a.status === 'ACTIVE').length}
+            {Number.isFinite(alertsQuery.data?.activeCount) ? alertsQuery.data.activeCount : alerts.filter(a => a.status === 'ACTIVE').length}
           </div>
           <div className="text-xs text-stone-500 mt-1 font-sans">
             Total recorded: {alerts.length}
@@ -1356,6 +1396,15 @@ export default function ColdChainPage() {
           </div>
         </div>
 
+        {capabilities?.manual_simulation_available === false && <p>Simulation requires transaction support and an eligible operator account.</p>}
+        {activeSession?.started_at && <p>Session started {new Date(activeSession.started_at).toLocaleString()}</p>}
+        <label>Telemetry history <select className="max-w-full" value={historySession} onChange={e => { setHistorySession(e.target.value); setReadingPage(1) }}>
+          <option value="current">Current session</option><option value="all">All shipment readings</option>
+          {parsedSessions.sessions.map(session => <option key={session.simulation_id} value={session.simulation_id}>{session.scenario} · {session.simulation_id}</option>)}
+        </select></label>
+        <button disabled={readingPage === 1} onClick={() => setReadingPage(p => p - 1)}>Previous readings</button>
+        <button disabled={readings.length < 60} onClick={() => setReadingPage(p => p + 1)}>Older readings</button>
+        {latestReading && <p>{latestReading.simulation_id || 'Historical reading without a session'} · {latestReading.scenario} · Sequence {latestReading.sequence} · {latestReading.execution_mode || 'Historical mode unspecified'}</p>}
         {readingsQuery.isError && (
           <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 flex items-center justify-between gap-3">
             <span>
@@ -1378,7 +1427,7 @@ export default function ColdChainPage() {
           </div>
         )}
 
-        {readingsQuery.isLoading && readings.length === 0 ? (
+        {(sessionsQuery.isPending || readingsQuery.isLoading) && readings.length === 0 ? (
           <div className="h-72 flex flex-col items-center justify-center text-stone-500 border border-dashed border-stone-200 rounded-xl">
             <RefreshCw className="h-6 w-6 animate-spin text-stone-400 mb-2" />
             <p className="text-xs font-mono">Loading sensor telemetry…</p>
@@ -1396,6 +1445,9 @@ export default function ColdChainPage() {
               Select an in-transit shipment and start a manual or automatic simulation to generate sensor data.
             </p>
           </div>
+        ) : new Set(readings.map(r => r.simulation_id || r.scenario || 'historical')).size > 1 ? (
+          <div className="overflow-x-auto"><table><thead><tr><th>Session</th><th>Scenario</th><th>Sequence</th><th>Temperature °C</th><th>Humidity %</th></tr></thead>
+            <tbody>{readings.map(r => <tr key={r.id || r.reading_id}><td>{r.simulation_id || 'Historical'}</td><td>{r.scenario}</td><td>{r.sequence}</td><td>{r.temperature}</td><td>{r.humidity}</td></tr>)}</tbody></table></div>
         ) : !hasValidChartPoints ? (
           <div className="h-72 flex flex-col items-center justify-center text-amber-800 border border-dashed border-amber-200 bg-amber-50/40 rounded-xl p-6 text-center">
             <AlertTriangle className="h-7 w-7 text-amber-600 mb-2" />
@@ -1506,6 +1558,9 @@ export default function ColdChainPage() {
           </span>
         </div>
 
+        <label>Alert history <select value={alertStatus} onChange={e => { setAlertStatus(e.target.value); setAlertPage(1) }}><option value="ACTIVE">Active</option><option value="RESOLVED">Resolved</option></select></label>
+        <button disabled={alertPage === 1} onClick={() => setAlertPage(p => p - 1)}>Previous alerts</button>
+        <button disabled={alerts.length < 20} onClick={() => setAlertPage(p => p + 1)}>Older alerts</button>
         {alertsQuery.isError && (
           <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 flex items-center justify-between gap-3">
             <span>
@@ -1553,7 +1608,7 @@ export default function ColdChainPage() {
                   const isCritical = alert.severity === 'CRITICAL'
                   const isWarning = alert.severity === 'WARNING' || alert.severity === 'HIGH'
                   const unit = alert.alert_type === 'TEMPERATURE' ? '°C' : alert.alert_type === 'HUMIDITY' ? '%' : ''
-                  const observedText = formatMetricNumber(alert.observed_value, unit)
+                  const observedText = formatMetricNumber(alert.latest_observed_value ?? alert.observed_value, unit)
                   const safeRangeText = formatThresholdRange(alert.configured_min, alert.configured_max, unit)
                   return (
                     <tr key={alertId} className="hover:bg-stone-50/75 transition-colors">

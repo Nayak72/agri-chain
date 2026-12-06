@@ -14,7 +14,7 @@ import { StatusBadge } from '../../components/common/StatusBadge'
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '../../components/ui/table'
 import { EmptyState } from '../../components/common/EmptyState'
 
-const STATUSES = ['ALL', 'PLACED', 'ACCEPTED', 'REJECTED', 'FULFILLED', 'CANCELLED', 'FAILED']
+const STATUSES = ['ALL', 'PLACED', 'ACCEPTED', 'REJECTED', 'FULFILLED', 'PARTIALLY_FULFILLED', 'CANCELLED', 'FAILED']
 
 export default function OrdersListPage() {
   const navigate = useNavigate()

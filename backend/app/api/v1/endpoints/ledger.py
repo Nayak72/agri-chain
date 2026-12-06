@@ -41,7 +41,7 @@ class BlockResponse(BaseModel):
 @router.get("/blocks", response_model=List[BlockResponse])
 async def get_ledger_blocks(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     sort: str = Query("desc"),
     event_type: Optional[str] = None,
     entity_type: Optional[str] = None,

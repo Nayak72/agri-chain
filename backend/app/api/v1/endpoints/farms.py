@@ -1,3 +1,5 @@
+from app.core.access import claim_operational_user
+from app.db.unit_of_work import run_in_txn
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field, ConfigDict
@@ -7,7 +9,8 @@ from bson import ObjectId
 from app.db.mongodb import get_database
 from app.core.permissions import get_current_user
 from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, ConflictError
-from app.core.constants import UserRole
+from app.services.ledger_service import append_ledger_block
+from app.core.constants import LedgerEventType, UserRole
 from app.utils.serialization import to_response
 from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 
@@ -87,7 +90,16 @@ async def create_farm(
         "updated_at": datetime.now(timezone.utc),
     }
     
-    result = await db.farms.insert_one(to_mongo(farm_doc))
+    async def transaction(session):
+        if farmer_id:
+            await claim_operational_user(db, farmer_id, ["FARMER"], session)
+        result = await db.farms.insert_one(to_mongo(farm_doc), session=session)
+        await append_ledger_block(db, event_type=LedgerEventType.FARM_CREATED, entity_type="FARM",
+            entity_id=str(result.inserted_id), actor_id=current_user["sub"], actor_role=current_user["role"],
+            event_summary="Farm registered", payload={"farmer_id": farmer_id}, session=session)
+        return result
+
+    result = await run_in_txn(transaction)
     farm_doc["_id"] = result.inserted_id
     
     return to_response(FarmResponse, farm_doc)
@@ -96,7 +108,7 @@ async def create_farm(
 @router.get("", response_model=List[FarmResponse])
 async def list_farms(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     is_active: Optional[bool] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
@@ -174,10 +186,16 @@ async def update_farm(
 
     update_data["updated_at"] = datetime.now(timezone.utc)
     
-    await db.farms.update_one(
-        {"_id": farm["_id"]},
-        {"$set": to_mongo(update_data)}
-    )
-    
+    async def transaction(session):
+        await db.farms.update_one(
+            {"_id": farm["_id"]},
+            {"$set": to_mongo(update_data)}, session=session
+        )
+
+        await append_ledger_block(db, event_type=LedgerEventType.FARM_UPDATED, entity_type="FARM",
+            entity_id=str(farm["_id"]), actor_id=current_user["sub"], actor_role=current_user["role"],
+            event_summary="Farm updated", payload={"fields": sorted(update_data.keys() - {"updated_at"})}, session=session)
+
+    await run_in_txn(transaction)
     updated = await db.farms.find_one({"_id": farm["_id"]})
     return to_response(FarmResponse, updated)

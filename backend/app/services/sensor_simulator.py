@@ -35,14 +35,14 @@ def classify_reading(reading: dict, previous: dict | None) -> str:
     return "NORMAL"
 
 
-def generate_stateless_reading(shipment_id: str, produce_type: str, scenario: str, step: int) -> dict:
+def generate_stateless_reading(shipment_id: str, produce_type: str, scenario: str, step: int, temperature_range: tuple[float, float] | None = None) -> dict:
     """Generate reproducible simulated values for a persisted sequence position."""
     if scenario not in ("NORMAL", "TEMP_EXCURSION", "HUMIDITY_EXCURSION", "DOOR_OPEN_EVENT",
                         "REFRIGERATION_FAILURE", "RECOVERY_AFTER_EXCURSION", "TRANSIT_DELAY") or step < 0:
         raise ValueError("Unsupported scenario or reading index")
     profile = PRODUCE_HANDLING_PROFILES.get(produce_type, PRODUCE_HANDLING_PROFILES["TOMATO"])
     rng = random.Random(f"{shipment_id}:{scenario}:{step}")
-    low, high = profile["min_temp_c"], profile["max_temp_c"]
+    low, high = temperature_range or (profile["min_temp_c"], profile["max_temp_c"])
     humidity_low, humidity_high = profile["min_humidity_pct"], profile["max_humidity_pct"]
     temperature = (low + high) / 2 + rng.gauss(0, 0.3)
     if scenario == "TEMP_EXCURSION" and 3 <= step < 7:

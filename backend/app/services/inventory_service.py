@@ -1,5 +1,5 @@
 """Transactional whole-gram stock balances, with kilogram API compatibility."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from bson import ObjectId
 from app.core.exceptions import InsufficientStockError, ConflictError
@@ -54,11 +54,40 @@ async def ensure_gram_balance(db, inv_id, session):
     return document
 
 
+
+def assert_not_expired(document):
+    expiry = document.get("estimated_shelf_life_end")
+    if expiry is None:
+        return
+    try:
+        expiry_date = expiry.date() if isinstance(expiry, datetime) else date.fromisoformat(str(expiry)[:10])
+    except (TypeError, ValueError) as exc:
+        raise ConflictError("Invalid shelf-life date; reconcile this inventory") from exc
+    if expiry_date < datetime.now(timezone.utc).date():
+        raise ConflictError("Estimated shelf life has expired; cancel the order or arrange inspection")
+
+
+def effective_inventory_status(document):
+    stored = document.get("status", "AVAILABLE")
+    if stored in ("REJECTED", "DAMAGED", "DISPATCHED"):
+        return stored
+    try:
+        assert_not_expired(document)
+    except ConflictError:
+        return "EXPIRED"
+    if stored == "RESERVED" or document.get("available_kg", 0) <= 0:
+        return "RESERVED"
+    return "AVAILABLE"
+
+
 async def reserve_stock(db, inv_id: str, qty: float, session):
     grams = kilograms_to_grams(qty)
     if grams <= 0:
         raise ValueError('Quantity must be positive')
-    await ensure_gram_balance(db, inv_id, session)
+    inventory = await ensure_gram_balance(db, inv_id, session)
+    assert_not_expired(inventory)
+    if inventory.get("status") in ("REJECTED", "DAMAGED", "DISPATCHED", "RESERVED", "EXPIRED"):
+        raise ConflictError("Inventory is unavailable for reservation")
     result = await db.inventory_items.update_one(
         {'_id': ObjectId(inv_id), 'available_g': {'$gte': grams}},
         [{'$set': {'available_kg': {'$divide': [{'$subtract': ['$available_g', grams]}, 1000]},

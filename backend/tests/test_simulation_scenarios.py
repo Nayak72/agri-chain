@@ -1,3 +1,4 @@
+from app.core.constants import PRODUCE_HANDLING_PROFILES, SensorScenario
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -242,7 +243,7 @@ async def test_simulation_capabilities_reports_worker_health_and_driver_link():
         current_user={'sub': str(ObjectId()), 'role': UserRole.DRIVER},
         db=db_unlinked,
     )
-    assert caps_down['manual_simulation_available'] is True
+    assert caps_down['manual_simulation_available'] is False
     assert caps_down['automatic_simulation_available'] is False
     assert caps_down['worker_running'] is True
     assert caps_down['worker_healthy'] is False
@@ -256,3 +257,25 @@ async def test_simulation_capabilities_reports_worker_health_and_driver_link():
         db=db_linked,
     )
     assert caps_buyer['driver_profile_linked'] is None
+
+
+def test_narrow_booking_range_controls_classification_and_is_repeatable():
+    from app.services.sensor_simulator import generate_stateless_reading
+    readings = [generate_stateless_reading("route", "TOMATO", "TEMP_EXCURSION", step, (8, 10)) for step in range(8)]
+    assert all((r["configured_temp_min"], r["configured_temp_max"]) == (8, 10) for r in readings)
+    assert readings[3]["temperature"] > 10
+    assert readings[3]["temperature"] < 13
+    assert readings[3]["status"] == "CRITICAL"
+    assert readings[3] == generate_stateless_reading("route", "TOMATO", "TEMP_EXCURSION", 3, (8, 10))
+
+@pytest.mark.parametrize("produce", list(PRODUCE_HANDLING_PROFILES))
+@pytest.mark.parametrize("scenario", list(SensorScenario))
+def test_profile_scenario_boundaries(produce, scenario):
+    import math
+    profile = PRODUCE_HANDLING_PROFILES[produce]
+    for step in range(9):
+        reading = generate_stateless_reading("seed", produce, scenario, step)
+        assert reading == generate_stateless_reading("seed", produce, scenario, step)
+        assert math.isfinite(reading["temperature"]) and 0 <= reading["humidity"] <= 100
+        assert reading["configured_temp_min"] == profile["min_temp_c"]
+        assert reading["configured_temp_max"] == profile["max_temp_c"]

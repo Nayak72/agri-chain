@@ -1,3 +1,4 @@
+from app.core.access import claim_operational_user
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel, Field, ConfigDict
@@ -123,7 +124,12 @@ async def create_transporter(
         "updated_at": now,
     }
     
-    result = await db.transporters.insert_one(to_mongo(transporter_doc))
+    async def transaction(session):
+        if user_id:
+            await claim_operational_user(db, user_id, ["TRANSPORTER"], session)
+        return await db.transporters.insert_one(to_mongo(transporter_doc), session=session)
+
+    result = await run_in_txn(transaction)
     transporter_doc["_id"] = result.inserted_id
     
     return to_response(TransporterResponse, transporter_doc)
@@ -132,7 +138,7 @@ async def create_transporter(
 @router.get("", response_model=List[TransporterResponse])
 async def list_transporters(
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
     approval_status: Optional[str] = None,
     is_active: Optional[bool] = None,
     current_user: dict = Depends(get_current_user),

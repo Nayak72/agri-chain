@@ -84,6 +84,7 @@ export function normalizeReadings(payload) {
       simulation_id: typeof r.simulation_id === 'string' ? r.simulation_id : null,
       scenario: typeof r.scenario === 'string' ? r.scenario : null,
       sequence: validNumber(r.sequence),
+      execution_mode: r.execution_mode ?? null,
       temperature,
       humidity,
       timestamp,
