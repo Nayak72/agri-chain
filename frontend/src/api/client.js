@@ -46,15 +46,30 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
+let onAuthInvalidated = null
+export function setAuthInvalidatedHandler(fn) {
+  onAuthInvalidated = fn
+}
+
+const PUBLIC_PATHS = new Set(['/', '/login', '/register', '/pending-approval'])
+
 apiClient.interceptors.response.use(
   (response) => {
-    if (response.config.authGeneration !== generation) throw new axios.CanceledError("Session changed")
+    if (response.config.authGeneration !== generation) throw new axios.CanceledError('Session changed')
     return response
   },
   (error) => {
-    if (error.response?.status === 401 && error.config?.authGeneration === generation) {
+    const status = error.response?.status
+    const code = error.response?.data?.error?.code
+    const isAuthFailure =
+      status === 401 ||
+      (status === 403 && (code === 'ACCOUNT_DISABLED' || code === 'ACCOUNT_PENDING_APPROVAL'))
+    if (isAuthFailure && error.config?.authGeneration === generation) {
       tokenStore.clear()
-      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      if (typeof onAuthInvalidated === 'function') {
+        onAuthInvalidated(code || 'UNAUTHORIZED')
+      }
+      if (typeof window !== 'undefined' && !PUBLIC_PATHS.has(window.location.pathname)) {
         window.location.href = '/login'
       }
     }

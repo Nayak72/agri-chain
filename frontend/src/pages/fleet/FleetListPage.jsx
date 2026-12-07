@@ -86,7 +86,7 @@ export default function FleetListPage() {
 
       {/* Vehicles Grid */}
       <ListPagination page={page} setPage={setPage} hasNext={vehicleList.length === 20} />
-      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
+      {isError ? <p role="alert" className="text-sm font-mono text-red-700">Unable to load records. <button type="button" onClick={() => refetch()} className="underline ml-1">Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Reading fleet telematics...</span>
@@ -136,7 +136,7 @@ export default function FleetListPage() {
                           Cold Reefer
                         </Badge>
                       ) : (
-                        <Badge variant="neutral" size="sm" className="font-mono text-[10px]">
+                        <Badge variant="slate" size="sm" className="font-mono text-[10px]">
                           Ambient
                         </Badge>
                       )}
@@ -163,7 +163,7 @@ export default function FleetListPage() {
                       <span className="w-1.5 h-1.5 rounded-full bg-[#3F7C56]" />
                       {v.status || 'AVAILABLE'}
                     </span>
-                    <span className="text-[10px]">Carrier: {v.transporter_id}</span>
+                    <span className="text-[10px]">Carrier: {v.transporter_name || v.transporter_id}</span>
                   </div>
                 </CardContent>
               </Card>

@@ -1,11 +1,12 @@
 from app.core.access import claim_operational_carrier
+import inspect
 import uuid
 from decimal import Decimal, InvalidOperation
-from typing import Optional, List
+from typing import Annotated, Optional, List
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, BeforeValidator, Field, ConfigDict
 from bson import ObjectId
 
 from app.db.mongodb import get_database
@@ -14,55 +15,69 @@ from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError, 
 from app.core.constants import (
     ShipmentStatus, UserRole, FreightBookingStatus, LedgerEventType
 )
+from app.schemas.validators import (
+    NonNegativeTradeWeight,
+    PositiveTradeWeight,
+    clean_optional_schema_str,
+    clean_schema_str,
+    escape_search,
+    parse_strict_int,
+)
 from app.services.ledger_service import append_ledger_block
 from app.db.unit_of_work import run_in_txn
 from app.utils.serialization import to_response
 from app.utils.mongo import add_text_search, to_mongo, resolve_doc
 from app.core.access import assert_carrier_operational, carrier_operations_allowed, get_transporter_for_user, get_driver_for_user, assert_can_view_shipment, shipment_scope
 from app.services.shipment_workflow import transition_shipment, cancel_shipment
-from app.services.inventory_service import release_stock, kilograms_to_grams, assert_not_expired
-from app.services.warehouse_capacity import lock_warehouse, check_capacity
+from app.services.inventory_service import (
+    add_non_sellable_stock,
+    assert_not_expired,
+    grams_to_kilograms,
+    kilograms_to_grams,
+    release_stock,
+)
+from app.services.warehouse_capacity import check_capacity, lock_warehouse
 
 router = APIRouter()
 
 
 class ShipmentCreate(BaseModel):
-    booking_id: str
-    accepted_quotation_id: str
-    vehicle_id: str
-    driver_id: str
+    booking_id: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "booking_id", 1, 100))]
+    accepted_quotation_id: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "accepted_quotation_id", 1, 100))]
+    vehicle_id: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "vehicle_id", 1, 100))]
+    driver_id: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "driver_id", 1, 100))]
     model_config = ConfigDict(extra="forbid")
 
 
 class ShipmentLoad(BaseModel):
-    actual_weight_kg: float = Field(..., gt=0, allow_inf_nan=False, multiple_of=0.001)
-    actual_package_count: int = Field(..., gt=0)
+    actual_weight_kg: PositiveTradeWeight
+    actual_package_count: Annotated[int, BeforeValidator(lambda v: parse_strict_int(v, min_value=1, max_value=10_000_000, field_name="actual_package_count"))]
     batch_quantities: List[dict] = Field(default_factory=list)
     model_config = ConfigDict(extra="forbid")
 
 
 class ShipmentCancelRequest(BaseModel):
-    reason: str = Field(...)
+    reason: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "reason", 1, 500))]
     model_config = ConfigDict(extra="forbid")
 
 
 class ShipmentReturnReceipt(BaseModel):
-    returned_quantity_kg: float = Field(..., gt=0, allow_inf_nan=False, multiple_of=0.001)
-    condition: str = Field(..., min_length=1, max_length=500)
+    returned_quantity_kg: PositiveTradeWeight
+    condition: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "condition", 1, 500))]
     inspected_usable: bool
     model_config = ConfigDict(extra="forbid")
 
 
 class ShipmentPartialReturn(BaseModel):
-    usable_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    damaged_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    rejected_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    recovered_quantity_kg: float = Field(0, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    recovery_reason: Optional[str] = Field(None, max_length=1000)
-    missing_quantity_kg: Optional[float] = Field(None, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    condition: str = Field(..., min_length=1, max_length=1000)
-    disposition_notes: Optional[str] = Field(None, max_length=1000)
-    received_by: str = Field(..., min_length=1, max_length=200)
+    usable_quantity_kg: NonNegativeTradeWeight = 0.0
+    damaged_quantity_kg: NonNegativeTradeWeight = 0.0
+    rejected_quantity_kg: NonNegativeTradeWeight = 0.0
+    recovered_quantity_kg: NonNegativeTradeWeight = 0.0
+    recovery_reason: Annotated[Optional[str], BeforeValidator(lambda v: clean_optional_schema_str(v, "recovery_reason", 1000))] = None
+    missing_quantity_kg: Optional[NonNegativeTradeWeight] = None
+    condition: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "condition", 1, 1000))]
+    disposition_notes: Annotated[Optional[str], BeforeValidator(lambda v: clean_optional_schema_str(v, "disposition_notes", 1000))] = None
+    received_by: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "received_by", 1, 200))]
     inspected_usable: bool = False
     model_config = ConfigDict(extra="forbid")
 
@@ -70,6 +85,18 @@ class ShipmentPartialReturn(BaseModel):
 class ShipmentResponse(BaseModel):
     vehicle_registration: Optional[str] = None
     driver_name: Optional[str] = None
+    transporter_name: Optional[str] = None
+    farmer_name: Optional[str] = None
+    buyer_name: Optional[str] = None
+    booking_public_id: Optional[str] = None
+    quotation_public_id: Optional[str] = None
+    order_public_id: Optional[str] = None
+    batch_public_ids: List[str] = Field(default_factory=list)
+    produce_type: Optional[str] = None
+    pickup_city: Optional[str] = None
+    pickup_state: Optional[str] = None
+    destination_city: Optional[str] = None
+    destination_state: Optional[str] = None
     active_alert_count: int = 0
     id: str
     shipment_id: str
@@ -108,6 +135,111 @@ class ShipmentResponse(BaseModel):
     return_disposition: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+
+async def _safe_lookup_map(collection, ids: list[str] | set[str], projection: dict) -> dict[str, dict]:
+    oids = [ObjectId(str(i)) for i in set(ids) if i and ObjectId.is_valid(str(i))]
+    if not oids:
+        return {}
+    cursor = collection.find({"_id": {"$in": oids}}, projection)
+    to_list = getattr(cursor, "to_list", None)
+    if not callable(to_list):
+        return {}
+    res = to_list(None)
+    if not inspect.isawaitable(res):
+        return {}
+    docs = await res
+    return {str(d["_id"]): d for d in docs if isinstance(d, dict) and "_id" in d}
+
+
+async def _enrich_shipments(db: AsyncIOMotorDatabase, rows: list[dict], *, include_alert_counts: bool = False) -> list[dict]:
+    if not rows:
+        return []
+    veh_map = await _safe_lookup_map(db.vehicles, [r.get("vehicle_id") for r in rows], {"registration_number": 1})
+    drv_map = await _safe_lookup_map(db.drivers, [r.get("driver_id") for r in rows], {"name": 1})
+    trn_map = await _safe_lookup_map(db.transporters, [r.get("transporter_id") for r in rows], {"company_name": 1, "name": 1})
+    bkg_map = await _safe_lookup_map(
+        db.freight_bookings,
+        [r.get("booking_id") for r in rows],
+        {"booking_id": 1, "pickup_city": 1, "pickup_state": 1, "destination_city": 1, "destination_state": 1, "produce_type": 1},
+    )
+    qt_map = await _safe_lookup_map(db.freight_quotations, [r.get("accepted_quotation_id") for r in rows], {"quotation_id": 1})
+    po_map = await _safe_lookup_map(db.purchase_orders, [r.get("purchase_order_id") for r in rows], {"order_id": 1, "produce_type": 1})
+    usr_map = await _safe_lookup_map(
+        db.users,
+        [r.get("farmer_id") for r in rows] + [r.get("buyer_id") for r in rows],
+        {"full_name": 1},
+    )
+    all_batch_ids = [b for r in rows for b in (r.get("batch_ids") or [])]
+    batch_map = await _safe_lookup_map(db.produce_batches, all_batch_ids, {"batch_id": 1, "produce_type": 1})
+
+    alert_counts: dict[str, int] = {}
+    if include_alert_counts:
+        cand_ids = [str(r["_id"]) for r in rows if r.get("_id")] + [r.get("shipment_id") for r in rows if r.get("shipment_id")]
+        if cand_ids:
+            cursor = db.sensor_alerts.aggregate([
+                {"$match": {"shipment_id": {"$in": cand_ids}, "status": "ACTIVE"}},
+                {"$group": {"_id": "$shipment_id", "cnt": {"$sum": 1}}},
+            ])
+            to_list = getattr(cursor, "to_list", None)
+            if callable(to_list):
+                res = to_list(None)
+                if inspect.isawaitable(res):
+                    for row in await res:
+                        alert_counts[str(row["_id"])] = int(row.get("cnt", 0))
+
+    enriched = []
+    for s in rows:
+        doc = dict(s)
+        veh = veh_map.get(str(doc.get("vehicle_id")))
+        drv = drv_map.get(str(doc.get("driver_id")))
+        trn = trn_map.get(str(doc.get("transporter_id")))
+        bkg = bkg_map.get(str(doc.get("booking_id")))
+        qt = qt_map.get(str(doc.get("accepted_quotation_id")))
+        po = po_map.get(str(doc.get("purchase_order_id")))
+        farmer = usr_map.get(str(doc.get("farmer_id")))
+        buyer = usr_map.get(str(doc.get("buyer_id")))
+
+        if not doc.get("vehicle_registration") and veh:
+            doc["vehicle_registration"] = veh.get("registration_number")
+        if not doc.get("driver_name") and drv:
+            doc["driver_name"] = drv.get("name")
+        if trn:
+            doc["transporter_name"] = trn.get("company_name") or trn.get("name")
+        if farmer:
+            doc["farmer_name"] = farmer.get("full_name")
+        if buyer:
+            doc["buyer_name"] = buyer.get("full_name")
+        if bkg:
+            doc["booking_public_id"] = bkg.get("booking_id")
+            doc["pickup_city"] = doc.get("pickup_city") or bkg.get("pickup_city")
+            doc["pickup_state"] = doc.get("pickup_state") or bkg.get("pickup_state")
+            doc["destination_city"] = doc.get("destination_city") or bkg.get("destination_city")
+            doc["destination_state"] = doc.get("destination_state") or bkg.get("destination_state")
+        if qt:
+            doc["quotation_public_id"] = qt.get("quotation_id")
+        if po:
+            doc["order_public_id"] = po.get("order_id")
+
+        b_pub = []
+        derived_produce = doc.get("produce_type")
+        for bid in doc.get("batch_ids") or []:
+            b_doc = batch_map.get(str(bid))
+            if b_doc:
+                if b_doc.get("batch_id"):
+                    b_pub.append(b_doc["batch_id"])
+                if not derived_produce and b_doc.get("produce_type"):
+                    derived_produce = b_doc["produce_type"]
+        if b_pub:
+            doc["batch_public_ids"] = b_pub
+        doc["produce_type"] = derived_produce or (po.get("produce_type") if po else None) or (bkg.get("produce_type") if bkg else None)
+        if include_alert_counts:
+            doc["active_alert_count"] = max(
+                alert_counts.get(str(doc.get("_id", "")), 0),
+                alert_counts.get(str(doc.get("shipment_id", "")), 0),
+            )
+        enriched.append(doc)
+    return enriched
 
 
 def _shipment_response(shipment, role, operational=True):
@@ -210,6 +342,15 @@ async def create_shipment(
     while await db.shipments.find_one({"shipment_id": shipment_id}):
         shipment_id = generate_shipment_id(pickup_st, dest_st)
 
+    raw_batch_ids = booking.get("batch_ids", [])
+    canonical_batch_ids: list[str] = []
+    derived_produce_type = booking.get("produce_type")
+    for raw_bid in raw_batch_ids:
+        b_doc = await resolve_doc(db.produce_batches, raw_bid, "Batch", business_key="batch_id")
+        canonical_batch_ids.append(str(b_doc["_id"]))
+        if not derived_produce_type and b_doc.get("produce_type"):
+            derived_produce_type = b_doc.get("produce_type")
+
     now = datetime.now(timezone.utc)
     shipment_doc = {
         "shipment_id": shipment_id,
@@ -222,7 +363,12 @@ async def create_shipment(
         "vehicle_id": str(vehicle["_id"]),
         "driver_id": str(driver["_id"]),
         "driver_user_id": driver.get("user_id"),
-        "batch_ids": booking.get("batch_ids", []),
+        "batch_ids": canonical_batch_ids,
+        "produce_type": derived_produce_type or po.get("produce_type"),
+        "pickup_city": booking.get("pickup_city"),
+        "pickup_state": booking.get("pickup_state"),
+        "destination_city": booking.get("destination_city"),
+        "destination_state": booking.get("destination_state"),
         "cargo_quantity_kg": booking.get("cargo_quantity_kg", 0.0),
         "loaded_weight_kg": None,
         "package_count": booking.get("package_count", 1),
@@ -285,19 +431,20 @@ async def create_shipment(
         if driver_lock.matched_count == 0:
             raise ConflictError("Driver is no longer available")
 
-        batch_ids = booking.get("batch_ids", [])
-        total_cargo = float(booking.get("cargo_quantity_kg", 0.0))
-        per_batch_qty = (total_cargo / len(batch_ids)) if batch_ids else total_cargo
-
-        for b_id in batch_ids:
-            item_doc = {
-                "item_id": f"SI-{uuid.uuid4().hex[:8].upper()}",
-                "shipment_id": str(result.inserted_id),
-                "batch_id": b_id,
-                "quantity_kg": per_batch_qty,
-                "created_at": now,
-            }
-            await db.shipment_items.insert_one(to_mongo(item_doc), session=session)
+        total_cargo_g = kilograms_to_grams(booking.get("cargo_quantity_kg", 0.0))
+        if canonical_batch_ids:
+            quotient_g, remainder_g = divmod(total_cargo_g, len(canonical_batch_ids))
+            for idx, b_id in enumerate(canonical_batch_ids):
+                item_g = quotient_g + (1 if idx < remainder_g else 0)
+                item_doc = {
+                    "item_id": f"SI-{uuid.uuid4().hex[:8].upper()}",
+                    "shipment_id": str(result.inserted_id),
+                    "batch_id": b_id,
+                    "quantity_kg": grams_to_kilograms(item_g),
+                    "quantity_g": item_g,
+                    "created_at": now,
+                }
+                await db.shipment_items.insert_one(to_mongo(item_doc), session=session)
 
         await append_ledger_block(
             db,
@@ -317,7 +464,8 @@ async def create_shipment(
         )
     await run_in_txn(_transaction)
 
-    return to_response(ShipmentResponse, _shipment_response(shipment_doc, current_user["role"]))
+    enriched = await _enrich_shipments(db, [shipment_doc])
+    return to_response(ShipmentResponse, _shipment_response(enriched[0], current_user["role"]))
 
 
 @router.get("", response_model=List[ShipmentResponse])
@@ -343,13 +491,32 @@ async def list_shipments(
     if vehicle_id:
         query["vehicle_id"] = vehicle_id
 
-    if q:
-        add_text_search(query, q, 'shipment_id', 'pickup_city', 'destination_city')
+    safe_q = escape_search(q)
+    if safe_q:
+        matching_booking_ids: list[str] = []
+        bkg_cursor = db.freight_bookings.find(
+            {"$or": [
+                {"booking_id": {"$regex": safe_q, "$options": "i"}},
+                {"pickup_city": {"$regex": safe_q, "$options": "i"}},
+                {"destination_city": {"$regex": safe_q, "$options": "i"}},
+            ]},
+            {"_id": 1},
+        )
+        if callable(getattr(bkg_cursor, "to_list", None)):
+            res = bkg_cursor.to_list(200)
+            if inspect.isawaitable(res):
+                matching_booking_ids = [str(b["_id"]) for b in await res if isinstance(b, dict) and b.get("_id")]
+        search_or = [
+            {"shipment_id": {"$regex": safe_q, "$options": "i"}},
+            {"pickup_city": {"$regex": safe_q, "$options": "i"}},
+            {"destination_city": {"$regex": safe_q, "$options": "i"}},
+        ]
+        if matching_booking_ids:
+            search_or.append({"booking_id": {"$in": matching_booking_ids}})
+        query.setdefault("$and", []).append({"$or": search_or})
 
     shipments = await db.shipments.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    if status == ShipmentStatus.OUT_FOR_DELIVERY and current_user["role"] == UserRole.BUYER:
-        for shipment in shipments:
-            shipment["active_alert_count"] = await db.sensor_alerts.count_documents({"shipment_id": str(shipment["_id"]), "status": "ACTIVE"})
+    shipments = await _enrich_shipments(db, shipments, include_alert_counts=True)
     operational = await carrier_operations_allowed(db, current_user) if shipments else True
     return [to_response(ShipmentResponse, _shipment_response(s, current_user["role"], operational)) for s in shipments]
 
@@ -362,14 +529,8 @@ async def get_shipment(
 ):
     shipment = await resolve_doc(db.shipments, shipment_id, "Shipment", business_key="shipment_id")
     await assert_can_view_shipment(db, current_user, shipment)
-    for key, collection, field, label in (
-        ("vehicle_id", db.vehicles, "registration_number", "vehicle_registration"),
-        ("driver_id", db.drivers, "name", "driver_name"),
-    ):
-        if ObjectId.is_valid(shipment.get(key)):
-            asset = await collection.find_one({"_id": ObjectId(shipment[key])}, {field: 1})
-            shipment[label] = asset.get(field) if asset else None
-    return to_response(ShipmentResponse, _shipment_response(shipment, current_user["role"], await carrier_operations_allowed(db, current_user)))
+    enriched = (await _enrich_shipments(db, [shipment], include_alert_counts=True))[0]
+    return to_response(ShipmentResponse, _shipment_response(enriched, current_user["role"], await carrier_operations_allowed(db, current_user)))
 
 
 @router.post("/{shipment_id}/load", response_model=ShipmentResponse)
@@ -426,36 +587,42 @@ async def load_shipment(
             inventory = await db.inventory_items.find_one({"_id": ObjectId(inventory_id)}, session=session)
             if not inventory or inventory.get("batch_id") != order.get("batch_id"):
                 raise ConflictError("Order inventory allocation changed")
-            shortfall = float(reserved - loaded)
+            reserved_g = kilograms_to_grams(reserved)
+            loaded_g = kilograms_to_grams(loaded)
+            shortfall_g = reserved_g - loaded_g
+            shortfall = grams_to_kilograms(shortfall_g)
             claim = await db.purchase_orders.update_one(
                 {"_id": order["_id"], "status": "ACCEPTED", "accepted_quantity_kg": order["accepted_quantity_kg"]},
-                {"$set": {"accepted_quantity_kg": float(loaded), "short_loaded_quantity_kg": shortfall, "updated_at": now}}, session=session)
+                {"$set": {"accepted_quantity_kg": grams_to_kilograms(loaded_g), "short_loaded_quantity_kg": shortfall, "updated_at": now}}, session=session)
             if not claim.matched_count:
                 raise ConflictError("Order reservation changed")
             await release_stock(db, inventory_id, shortfall, session)
+            prev_avail_g = inventory.get("available_g", kilograms_to_grams(inventory["available_kg"]))
             await db.inventory_movements.insert_one({
                 "type": "SHORT_LOAD_RELEASE", "inventory_id": inventory_id, "batch_id": order.get("batch_id"),
-                "warehouse_id": inventory.get("warehouse_id"), "quantity_kg": shortfall,
+                "warehouse_id": inventory.get("warehouse_id"), "quantity_kg": shortfall, "quantity_g": shortfall_g,
                 "previous_available_kg": inventory["available_kg"],
-                "new_available_kg": float(Decimal(str(inventory["available_kg"])) + Decimal(str(shortfall))),
+                "new_available_kg": grams_to_kilograms(prev_avail_g + shortfall_g),
                 "actor_id": current_user["sub"], "actor_role": current_user["role"],
                 "reference_type": "SHIPMENT", "reference_id": str(shipment["_id"]), "created_at": now,
             }, session=session)
         for item in load_data.batch_quantities:
             b_id = item.get("batch_id")
             qty = item.get("quantity_kg", 0)
+            qty_g = kilograms_to_grams(qty)
             item_update = await db.shipment_items.update_one(
                 {"shipment_id": str(shipment["_id"]), "batch_id": b_id},
-                {"$set": {"quantity_kg": qty, "updated_at": now}},
+                {"$set": {"quantity_kg": grams_to_kilograms(qty_g), "quantity_g": qty_g, "updated_at": now}},
                 session=session
             )
             if not item_update.matched_count:
                 raise ConflictError("Shipment batch allocation changed")
 
         if not load_data.batch_quantities and len(shipment.get("batch_ids", [])) == 1:
+            loaded_g = kilograms_to_grams(load_data.actual_weight_kg)
             item_update = await db.shipment_items.update_one(
                 {"shipment_id": str(shipment["_id"]), "batch_id": shipment["batch_ids"][0]},
-                {"$set": {"quantity_kg": load_data.actual_weight_kg, "updated_at": now}}, session=session)
+                {"$set": {"quantity_kg": load_data.actual_weight_kg, "quantity_g": loaded_g, "updated_at": now}}, session=session)
             if not item_update.matched_count:
                 raise ConflictError("Shipment batch allocation changed")
 
@@ -510,9 +677,11 @@ async def dispatch_shipment(
                 await lock_warehouse(db, inventory.get("warehouse_id"), session)
                 if updated.get("loaded_weight_kg") is None:
                     raise ConflictError("Shipment has no verified loaded weight")
+                loaded_g = kilograms_to_grams(updated["loaded_weight_kg"])
                 await db.inventory_movements.insert_one({
                     "type": "DISPATCH", "inventory_id": inv_id, "batch_id": order.get("batch_id"),
                     "warehouse_id": inventory.get("warehouse_id"), "quantity_kg": updated["loaded_weight_kg"],
+                    "quantity_g": loaded_g,
                     "previous_available_kg": inventory["available_kg"], "new_available_kg": inventory["available_kg"],
                     "actor_id": current_user["sub"], "actor_role": current_user["role"],
                     "reference_type": "SHIPMENT", "reference_id": str(shipment["_id"]), "created_at": now,
@@ -648,15 +817,20 @@ async def receive_shipment_return(shipment_id: str, data: ShipmentReturnReceipt,
         inventory = await db.inventory_items.find_one({"_id": ObjectId(inv_id)}, session=session)
         if not inventory or inventory.get("batch_id") != order.get("batch_id"):
             raise ConflictError("Order inventory allocation changed")
-        if current_user["role"] == UserRole.WAREHOUSE_MANAGER:
-            warehouse = await resolve_doc(db.warehouses, inventory.get("warehouse_id"), "Warehouse", session=session)
-            if warehouse.get("manager_id") != current_user["sub"]:
-                raise ForbiddenError("Return belongs to another warehouse")
+        assert_not_expired(inventory)
+        if inventory.get("estimated_shelf_life_end") is None and order.get("batch_id") and ObjectId.is_valid(str(order.get("batch_id"))):
+            batch_doc = await db.produce_batches.find_one({"_id": ObjectId(str(order["batch_id"]))}, session=session)
+            if batch_doc:
+                assert_not_expired(batch_doc)
         warehouse = await resolve_doc(db.warehouses, inventory.get("warehouse_id"), "Warehouse", session=session)
         cold_storage = inventory.get("cold_storage")
         if cold_storage is None:
             cold_storage = bool(warehouse.get("has_refrigeration"))
-        await check_capacity(db, inventory.get("warehouse_id"), data.returned_quantity_kg, cold_storage, session)
+        await check_capacity(
+            db, inventory.get("warehouse_id"), data.returned_quantity_kg, cold_storage, session,
+            current_user=current_user,
+        )
+        returned_g = kilograms_to_grams(data.returned_quantity_kg)
         order_claim = await db.purchase_orders.update_one({"_id": order["_id"], "status": "ACCEPTED"},
             {"$set": {"updated_at": now}}, session=session)
         if not order_claim.matched_count:
@@ -669,7 +843,7 @@ async def receive_shipment_return(shipment_id: str, data: ShipmentReturnReceipt,
         # Returned stock stays reserved until the buyer cancels the order.
         await db.inventory_movements.insert_one({"type": "RETURN_RECEIPT_RESERVED", "inventory_id": inv_id,
             "batch_id": order.get("batch_id"), "warehouse_id": inventory.get("warehouse_id"),
-            "quantity_kg": data.returned_quantity_kg, "previous_available_kg": inventory["available_kg"],
+            "quantity_kg": data.returned_quantity_kg, "quantity_g": returned_g, "previous_available_kg": inventory["available_kg"],
             "new_available_kg": inventory["available_kg"], "actor_id": current_user["sub"],
             "actor_role": current_user["role"], "reference_type": "SHIPMENT", "reference_id": str(shipment["_id"]),
             "reason": data.condition.strip(), "created_at": now}, session=session)
@@ -757,16 +931,23 @@ async def receive_partial_shipment_return(
             raise ConflictError("Order inventory allocation changed")
 
         warehouse = await resolve_doc(db.warehouses, inventory.get("warehouse_id"), "Warehouse", session=session)
-        if current_user["role"] == UserRole.WAREHOUSE_MANAGER and warehouse.get("manager_id") != current_user["sub"]:
-            raise ForbiddenError("Return belongs to another warehouse")
 
         cold_storage = inventory.get("cold_storage")
         if cold_storage is None:
             cold_storage = bool(warehouse.get("has_refrigeration"))
 
         total_ret_float = float(total_returned_parts)
-        if total_ret_float:
-            await check_capacity(db, inventory.get("warehouse_id"), total_ret_float, cold_storage, session)
+        await check_capacity(
+            db, inventory.get("warehouse_id"), total_ret_float, cold_storage, session,
+            current_user=current_user,
+        )
+
+        if data.usable_quantity_kg > 0:
+            assert_not_expired(inventory)
+            if inventory.get("estimated_shelf_life_end") is None and order.get("batch_id") and ObjectId.is_valid(str(order.get("batch_id"))):
+                batch_doc = await db.produce_batches.find_one({"_id": ObjectId(str(order["batch_id"]))}, session=session)
+                if batch_doc:
+                    assert_not_expired(batch_doc)
 
         claim = await db.shipments.update_one(
             {"_id": shipment["_id"], "return_received_at": None},
@@ -802,10 +983,12 @@ async def receive_partial_shipment_return(
                 new_avail = inventory["available_kg"]
                 mov_type = "RETURN_RECEIPT_RESERVED"
 
+            usable_g = kilograms_to_grams(data.usable_quantity_kg)
             await db.inventory_movements.insert_one({
                 "type": mov_type, "inventory_id": inv_id,
                 "batch_id": order.get("batch_id"), "warehouse_id": inventory.get("warehouse_id"),
                 "quantity_kg": data.usable_quantity_kg,
+                "quantity_g": usable_g,
                 "previous_available_kg": prev_avail,
                 "new_available_kg": new_avail,
                 "actor_id": current_user["sub"], "actor_role": current_user["role"],
@@ -817,15 +1000,12 @@ async def receive_partial_shipment_return(
         # 2. Damaged quantity handling
         if data.damaged_quantity_kg > 0:
             damaged_g = kilograms_to_grams(data.damaged_quantity_kg)
-            await db.inventory_items.update_one(
-                {"_id": ObjectId(inv_id)},
-                {"$inc": {"damaged_kg": data.damaged_quantity_kg, "damaged_g": damaged_g}, "$set": {"updated_at": now}},
-                session=session
-            )
+            await add_non_sellable_stock(db, inv_id, field_prefix="damaged", qty=data.damaged_quantity_kg, session=session)
             await db.inventory_movements.insert_one({
                 "type": "RETURN_RECEIPT_DAMAGED", "inventory_id": inv_id,
                 "batch_id": order.get("batch_id"), "warehouse_id": inventory.get("warehouse_id"),
                 "quantity_kg": data.damaged_quantity_kg,
+                "quantity_g": damaged_g,
                 "previous_available_kg": inventory["available_kg"],
                 "new_available_kg": inventory["available_kg"],
                 "actor_id": current_user["sub"], "actor_role": current_user["role"],
@@ -837,15 +1017,12 @@ async def receive_partial_shipment_return(
         # 3. Rejected quantity handling
         if data.rejected_quantity_kg > 0:
             rejected_g = kilograms_to_grams(data.rejected_quantity_kg)
-            await db.inventory_items.update_one(
-                {"_id": ObjectId(inv_id)},
-                {"$inc": {"rejected_kg": data.rejected_quantity_kg, "rejected_g": rejected_g}, "$set": {"updated_at": now}},
-                session=session
-            )
+            await add_non_sellable_stock(db, inv_id, field_prefix="rejected", qty=data.rejected_quantity_kg, session=session)
             await db.inventory_movements.insert_one({
                 "type": "RETURN_RECEIPT_REJECTED", "inventory_id": inv_id,
                 "batch_id": order.get("batch_id"), "warehouse_id": inventory.get("warehouse_id"),
                 "quantity_kg": data.rejected_quantity_kg,
+                "quantity_g": rejected_g,
                 "previous_available_kg": inventory["available_kg"],
                 "new_available_kg": inventory["available_kg"],
                 "actor_id": current_user["sub"], "actor_role": current_user["role"],

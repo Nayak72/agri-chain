@@ -156,6 +156,7 @@ export default function LandingPage() {
 
           {/* Mobile menu button */}
           <button
+            type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             className="md:hidden p-2 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-surface-muted"
             aria-label="Toggle Navigation"
@@ -372,7 +373,7 @@ export default function LandingPage() {
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="w-5 h-5 text-forest shrink-0 mt-0.5" />
                   <div className="text-xs text-ink-secondary leading-relaxed">
-                    <strong className="text-ink-primary">Real-Time Alert Resolution:</strong> Acknowledge and resolve temperature spikes with logged corrective actions.
+                    <strong className="text-ink-primary">Simulated Alert Resolution:</strong> Acknowledge and resolve temperature excursions with logged corrective actions.
                   </div>
                 </div>
               </div>

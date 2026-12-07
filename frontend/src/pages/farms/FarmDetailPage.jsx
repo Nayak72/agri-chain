@@ -108,8 +108,8 @@ export default function FarmDetailPage() {
                 <dd className="text-[#26312A] font-semibold">{farm.id || farm._id}</dd>
               </div>
               <div className="flex justify-between py-2 border-b border-[#ECE7DA]">
-                <dt className="text-[#7A887E]">Farmer Owner ID</dt>
-                <dd className="text-[#26312A]">{farm.farmer_id}</dd>
+                <dt className="text-[#7A887E]">Farmer Owner</dt>
+                <dd className="text-[#26312A] font-sans font-medium">{farm.farmer_name || farm.farmer_id}</dd>
               </div>
               <div className="flex justify-between py-2">
                 <dt className="text-[#7A887E]">Registered At</dt>

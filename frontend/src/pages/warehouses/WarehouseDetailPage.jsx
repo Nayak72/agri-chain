@@ -31,9 +31,12 @@ export default function WarehouseDetailPage() {
 
   const inventoryItems = Array.isArray(inventoryData) ? inventoryData : inventoryData?.items || []
 
-  // Capacity calculations
+  // Capacity calculations from authoritative backend physical occupancy breakdown
   const maxCapacity = Number(warehouse?.capacity_kg || 0)
-  const currentLoad = inventoryItems.reduce((acc, item) => acc + (Number(item.quantity_kg || 0)), 0)
+  const currentLoad = Number(
+    warehouse?.occupied_kg ??
+    inventoryItems.reduce((acc, item) => acc + Number(item.available_kg ?? item.accepted_kg ?? 0), 0)
+  )
   const utilizationPercent = maxCapacity > 0 ? Math.min((currentLoad / maxCapacity) * 100, 100) : 0
 
   const getProgressColor = (pct) => {
@@ -122,9 +125,21 @@ export default function WarehouseDetailPage() {
               </div>
 
               {/* Percentage Label */}
-              <div className="mt-2 text-right text-xs font-mono text-[#526357]">
-                {utilizationPercent.toFixed(1)}% Full
+              <div className="mt-2 flex items-center justify-between text-xs font-mono text-[#526357]">
+                <span>
+                  {warehouse?.has_refrigeration
+                    ? `Cold: ${(warehouse.occupied_cold_kg ?? 0).toLocaleString()} / ${Number(warehouse.cold_storage_capacity_kg || 0).toLocaleString()} kg (${warehouse.temperature_range_min ?? '—'}–${warehouse.temperature_range_max ?? '—'}°C)`
+                    : 'Ambient storage'}
+                </span>
+                <span>{utilizationPercent.toFixed(1)}% Full</span>
               </div>
+              {(warehouse?.available_present_kg !== undefined || warehouse?.reserved_present_kg !== undefined || warehouse?.dispatched_kg !== undefined) && (
+                <div className="mt-2 text-[11px] font-mono text-[#7A887E] flex flex-wrap gap-x-3 gap-y-1">
+                  <span>Avail: {formatWeight(warehouse.available_present_kg ?? 0)}</span>
+                  <span>Res: {formatWeight(warehouse.reserved_present_kg ?? 0)}</span>
+                  <span>Disp: {formatWeight(warehouse.dispatched_kg ?? 0)}</span>
+                </div>
+              )}
             </div>
 
             <div className="mt-4 pt-4 border-t border-[#ECE7DA] flex items-center justify-between text-xs font-mono">
@@ -226,10 +241,15 @@ export default function WarehouseDetailPage() {
             <TableBody className="divide-y divide-[#ECE7DA] font-mono text-xs">
               {inventoryItems.map((item) => (
                 <TableRow key={item.id || item._id} className="hover:glass-inset transition-colors border-[#ECE7DA]">
-                  <TableCell className="font-bold text-[#244634] py-4">{item.batch_id}</TableCell>
+                  <TableCell className="font-bold text-[#244634] py-4">{item.batch_public_id || item.batch_id}</TableCell>
                   <TableCell className="text-[#26312A] font-sans font-medium">{item.produce_type}</TableCell>
                   <TableCell className="text-[#526357]">{item.storage_location || 'Aisle A-01'}</TableCell>
-                  <TableCell className="text-[#244634] font-bold">{formatWeight(item.quantity_kg)}</TableCell>
+                  <TableCell className="text-[#244634] font-bold">
+                    {formatWeight(item.available_kg ?? item.accepted_kg ?? 0)}
+                    {item.accepted_kg !== undefined && item.accepted_kg !== item.available_kg && (
+                      <span className="ml-1 text-[11px] font-normal text-[#7A887E]">/ {formatWeight(item.accepted_kg)}</span>
+                    )}
+                  </TableCell>
                   <TableCell className="text-[#B36B21]">{formatDate(item.estimated_shelf_life_end)}</TableCell>
                   <TableCell>
                     <StatusBadge status={item.status || 'AVAILABLE'} />

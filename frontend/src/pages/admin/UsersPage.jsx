@@ -17,6 +17,7 @@ import {
   ArrowRight
 } from 'lucide-react'
 import { usersApi } from '../../api/users.api'
+import { getApiError } from '../../utils/apiError'
 import { formatDate } from '../../utils'
 import { useAuth } from '../../context/AuthContext'
 import PageHeader from '../../components/common/PageHeader'
@@ -67,7 +68,7 @@ export default function UsersPage() {
       setActiveCount(res.data.active_count || 0)
       setPendingApprovals(res.data.pending_approval_count || 0)
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to fetch user directory')
+      setError(getApiError(err, 'Failed to fetch user directory').message)
     } finally {
       setLoading(false)
     }
@@ -91,7 +92,7 @@ export default function UsersPage() {
       setTimeout(() => setSuccessMsg(null), 3000)
       fetchUsers()
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to approve user')
+      setError(getApiError(err, 'Failed to approve user').message)
     } finally {
       setActionLoading(false)
     }
@@ -107,7 +108,7 @@ export default function UsersPage() {
       setTimeout(() => setSuccessMsg(null), 3000)
       fetchUsers()
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to suspend user')
+      setError(getApiError(err, 'Failed to suspend user').message)
     } finally {
       setActionLoading(false)
     }
@@ -123,7 +124,7 @@ export default function UsersPage() {
       setTimeout(() => setSuccessMsg(null), 3000)
       fetchUsers()
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to activate user')
+      setError(getApiError(err, 'Failed to activate user').message)
     } finally {
       setActionLoading(false)
     }
@@ -267,7 +268,7 @@ export default function UsersPage() {
               </thead>
               <tbody className="divide-y divide-stone-100 text-stone-700">
                 {users.map((u) => {
-                  const isCurrent = currentUser?.sub === u.id
+                  const isCurrent = (currentUser?.id || currentUser?.sub) === u.id
                   const roleStyle = ROLE_BADGE_STYLES[u.role?.toLowerCase()] || 'bg-stone-100 text-stone-700 border-stone-200'
 
                   return (

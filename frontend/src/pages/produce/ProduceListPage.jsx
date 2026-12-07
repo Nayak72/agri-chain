@@ -12,7 +12,11 @@ import { Badge } from '../../components/ui/badge'
 import { Card, CardContent } from '../../components/ui/card'
 import { EmptyState } from '../../components/common/EmptyState'
 
-const CATEGORIES = ['ALL', 'FRUITS', 'VEGETABLES', 'GRAINS', 'PULSES', 'SPICES', 'DAIRY']
+const CATEGORIES = [
+  { value: 'ALL', label: 'All' },
+  { value: 'FRUIT', label: 'Fruits' },
+  { value: 'VEGETABLE', label: 'Vegetables' },
+]
 
 export default function ProduceListPage() {
   const navigate = useNavigate()
@@ -71,15 +75,16 @@ export default function ProduceListPage() {
         <div className="flex flex-wrap gap-1.5">
           {CATEGORIES.map(cat => (
             <button
-              key={cat}
-              onClick={() => { setPage(1); setSelectedCategory(cat) }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all ${
-                selectedCategory === cat
+              type="button"
+              key={cat.value}
+              onClick={() => { setPage(1); setSelectedCategory(cat.value) }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer ${
+                selectedCategory === cat.value
                   ? 'bg-[#244634] text-white shadow-xs font-semibold'
                   : 'glass-control border border-[#E1DDD0] text-[#526357] hover:bg-[#F2EFE7] hover:text-[#26312A]'
               }`}
             >
-              {cat}
+              {cat.label}
             </button>
           ))}
         </div>

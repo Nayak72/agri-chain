@@ -1,5 +1,6 @@
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from datetime import datetime, timezone
+from pymongo.errors import OperationFailure
 from app.core.constants import UserRole
 import logging
 
@@ -7,15 +8,15 @@ logger = logging.getLogger(__name__)
 
 
 async def _create_index_safe(collection, keys, **kwargs) -> None:
-    """Create an index safely, skipping if it already exists with different specs."""
+    """Create an index, ignoring only existing compatible index definitions."""
     try:
         await collection.create_index(keys, **kwargs)
-    except Exception as e:
-        errmsg = str(e)
-        if "IndexKeySpecsConflict" in errmsg or "already exists" in errmsg:
-            logger.debug(f"Index {keys} already exists, skipping: {errmsg}")
-        else:
-            logger.warning(f"Index creation warning for {keys}: {errmsg}")
+    except OperationFailure as e:
+        if e.code in (85, 86) or "IndexKeySpecsConflict" in str(e) or "already exists" in str(e):
+            logger.debug("Index %s on %s already exists with differing specs, preserving existing index", keys, collection.name)
+            return
+        logger.error("Index creation failed on %s for %s: %s", collection.name, keys, e)
+        raise
 
 
 async def create_indexes(db: AsyncIOMotorDatabase) -> None:
@@ -96,6 +97,7 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     # Transporters
     await _create_index_safe(db.transporters, "transporter_id", unique=True, sparse=True)
     await _create_index_safe(db.transporters, "company_name", unique=True, sparse=True)
+    await _create_index_safe(db.transporters, "email", sparse=True)
     await _create_index_safe(db.transporters, "user_id", unique=True, partialFilterExpression={"user_id": {"$type": "string"}})
     await _create_index_safe(db.transporters, "approval_status")
     await _create_index_safe(db.transporters, "is_active")
@@ -192,6 +194,9 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     await _create_index_safe(db.sensor_alerts, "status")
     await _create_index_safe(db.sensor_alerts, "created_at")
     await _create_index_safe(db.sensor_alerts, [("shipment_id", 1), ("status", 1)])
+    await _create_index_safe(db.sensor_alert_sessions, [("alert_id", 1), ("simulation_id", 1)], unique=True)
+    await _create_index_safe(db.sensor_alert_sessions, [("shipment_id", 1), ("simulation_id", 1)])
+    await _create_index_safe(db.sensor_alert_sessions, "created_at")
     
     # Delivery reports
     await _create_index_safe(db.delivery_reports, "report_id", unique=True)
@@ -222,6 +227,17 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     await _create_index_safe(db.notifications, "created_at")
     await _create_index_safe(db.notifications, [("user_id", 1), ("is_read", 1), ("created_at", -1)])
     
+    # Auth rate limits & two-scope session revocation
+    await _create_index_safe(db.auth_rate_limits, "key", unique=True)
+    await _create_index_safe(db.auth_rate_limits, "expires_at", expireAfterSeconds=0)
+    await _create_index_safe(db.revoked_sessions, "jti", unique=True)
+    await _create_index_safe(db.revoked_sessions, "user_id")
+    await _create_index_safe(db.revoked_sessions, "expires_at", expireAfterSeconds=0)
+
+    # Admin audit events
+    await _create_index_safe(db.admin_audit_events, [("user_id", 1), ("created_at", -1)])
+    await _create_index_safe(db.admin_audit_events, "actor_id")
+
     # System settings
     await _create_index_safe(db.system_settings, "key", unique=True)
     
@@ -249,16 +265,18 @@ async def seed_initial_data(db: AsyncIOMotorDatabase) -> None:
     settings = get_settings()
     if settings.app_env == "development" and settings.admin_email and settings.admin_password:
         from datetime import datetime, timezone
+        normalized_email = settings.admin_email.strip().lower()
         await db.users.update_one(
-            {"email": settings.admin_email},
+            {"email": normalized_email},
             {"$setOnInsert": {
-                "email": settings.admin_email,
+                "email": normalized_email,
                 "password_hash": get_password_hash(settings.admin_password),
                 "full_name": "AgriChain Administrator",
                 "phone": None,
                 "role": UserRole.ADMIN.value,
                 "is_active": True,
                 "is_approved": True,
+                "token_version": 0,
                 "created_at": datetime.now(timezone.utc),
                 "updated_at": datetime.now(timezone.utc),
             }},

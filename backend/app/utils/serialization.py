@@ -54,7 +54,12 @@ def convert_objectids_to_strings(doc: dict) -> dict:
         elif isinstance(value, dict):
             result[key] = convert_objectids_to_strings(value)
         elif isinstance(value, list):
-            result[key] = [convert_objectids_to_strings(item) if isinstance(item, dict) else item for item in value]
+            result[key] = [
+                convert_objectids_to_strings(item)
+                if isinstance(item, dict)
+                else (str(item) if isinstance(item, ObjectId) else item)
+                for item in value
+            ]
         else:
             result[key] = value
     return result

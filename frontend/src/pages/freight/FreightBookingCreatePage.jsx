@@ -211,7 +211,7 @@ export default function FreightBookingCreatePage() {
 
         <CardContent className="pt-6">
           {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -259,12 +259,29 @@ export default function FreightBookingCreatePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label htmlFor="booking-cargo-qty" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                  Cargo Quantity (KG) *
+                </label>
+                <Input
+                  id="booking-cargo-qty"
+                  type="number"
+                  step="0.001"
+                  min="0.001"
+                  required
+                  name="cargo_quantity_kg"
+                  value={form.cargo_quantity_kg}
+                  onChange={handleChange}
+                  className="glass-control border-[#E1DDD0] font-mono focus-visible:ring-[#244634]"
+                />
+              </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="booking-package-count" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Package / Crate Count *
                 </label>
                 <Input
+                  id="booking-package-count"
                   type="number"
                   min="1"
                   required
@@ -276,10 +293,11 @@ export default function FreightBookingCreatePage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="booking-vehicle-cat" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Preferred Vehicle Category *
                 </label>
                 <Select
+                  id="booking-vehicle-cat"
                   name="preferred_vehicle_category"
                   value={form.preferred_vehicle_category}
                   onChange={handleChange}
@@ -402,10 +420,13 @@ export default function FreightBookingCreatePage() {
               {form.refrigeration_required && (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Min Temperature (°C)</label>
+                    <label htmlFor="booking-temp-min" className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Min Temperature (°C)</label>
                     <Input
+                      id="booking-temp-min"
                       type="number"
-                      step="0.5"
+                      step="0.1"
+                      min="-60"
+                      max="60"
                       name="temperature_min"
                       value={form.temperature_min}
                       onChange={handleChange}
@@ -413,10 +434,13 @@ export default function FreightBookingCreatePage() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Max Temperature (°C)</label>
+                    <label htmlFor="booking-temp-max" className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Max Temperature (°C)</label>
                     <Input
+                      id="booking-temp-max"
                       type="number"
-                      step="0.5"
+                      step="0.1"
+                      min="-60"
+                      max="60"
                       name="temperature_max"
                       value={form.temperature_max}
                       onChange={handleChange}

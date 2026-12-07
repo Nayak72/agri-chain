@@ -63,9 +63,10 @@ export default function BatchCreatePage() {
     e.preventDefault()
     setError('')
 
-    const qty = parseFloat(form.initial_quantity_kg)
-    if (isNaN(qty) || qty <= 0) {
-      setError('Initial quantity must be greater than 0 kg.')
+    const rawQty = String(form.initial_quantity_kg || '').trim()
+    const qty = parseFloat(rawQty)
+    if (!/^\d+(?:\.\d{1,3})?$/.test(rawQty) || isNaN(qty) || qty <= 0) {
+      setError('Initial quantity must be greater than 0 kg in whole-gram (0.001 kg) increments.')
       return
     }
 
@@ -135,7 +136,7 @@ export default function BatchCreatePage() {
 
         <CardContent className="pt-6">
           {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -144,10 +145,11 @@ export default function BatchCreatePage() {
           <form onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-farm-id" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Source Farm Node *
                 </label>
                 <Select
+                  id="batch-farm-id"
                   name="farm_id"
                   required
                   value={form.farm_id}
@@ -164,10 +166,11 @@ export default function BatchCreatePage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-produce-type" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Produce Commodity Type *
                 </label>
                 <Select
+                  id="batch-produce-type"
                   name="produce_type"
                   required
                   value={form.produce_type}
@@ -187,10 +190,11 @@ export default function BatchCreatePage() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-harvest-location" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Harvest Location Description *
                 </label>
                 <Input
+                  id="batch-harvest-location"
                   type="text"
                   name="harvest_location"
                   required
@@ -204,27 +208,29 @@ export default function BatchCreatePage() {
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-initial-qty" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Harvest Quantity (KG) *
                 </label>
                 <Input
+                  id="batch-initial-qty"
                   type="number"
-                  step="0.1"
-                  min="0.1"
+                  step="0.001"
+                  min="0.001"
                   required
                   name="initial_quantity_kg"
                   value={form.initial_quantity_kg}
                   onChange={handleChange}
-                  placeholder="5000"
+                  placeholder="5000.000"
                   className="glass-control border-[#E1DDD0] font-mono focus-visible:ring-[#244634]"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-quality-grade" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Quality Grade *
                 </label>
                 <Select
+                  id="batch-quality-grade"
                   name="quality_grade"
                   value={form.quality_grade}
                   onChange={handleChange}
@@ -237,10 +243,11 @@ export default function BatchCreatePage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-packaging-type" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Packaging Type *
                 </label>
                 <Select
+                  id="batch-packaging-type"
                   name="packaging_type"
                   value={form.packaging_type}
                   onChange={handleChange}
@@ -257,12 +264,14 @@ export default function BatchCreatePage() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="batch-shelf-life" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Estimated Shelf Life (Days) *
                 </label>
                 <Input
+                  id="batch-shelf-life"
                   type="number"
                   min="1"
+                  max="3650"
                   required
                   name="estimated_shelf_life_days"
                   value={form.estimated_shelf_life_days}

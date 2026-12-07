@@ -1,17 +1,20 @@
+from decimal import Decimal
 import hashlib
+import inspect
 import uuid
-from typing import Optional, List
+from typing import Annotated, Optional, List
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, BeforeValidator, Field, ConfigDict
 from bson import ObjectId
 from app.db.mongodb import get_database
 from app.core.access import shipment_reference_scope
 from app.core.permissions import get_current_user
-from app.core.exceptions import NotFoundError, ValidationError, ForbiddenError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError, ForbiddenError
 from app.core.constants import UserRole, DeliveryStatus
 from app.db.unit_of_work import run_in_txn
+from app.schemas.validators import NonNegativeTradeWeight, clean_schema_str
 from app.utils.serialization import to_response
 from app.utils.mongo import to_mongo, resolve_doc
 from app.core.access import assert_can_view_shipment, get_driver_for_user, get_transporter_for_user
@@ -23,16 +26,16 @@ router = APIRouter()
 
 class ConfirmDeliveryRequest(BaseModel):
     alerts_reviewed: bool = False
-    delivered_quantity_kg: float = Field(..., ge=0, allow_inf_nan=False, multiple_of=0.001)
-    damaged_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    missing_quantity_kg: float = Field(0.0, ge=0, allow_inf_nan=False, multiple_of=0.001)
-    received_by: str
+    delivered_quantity_kg: NonNegativeTradeWeight
+    damaged_quantity_kg: NonNegativeTradeWeight = 0.0
+    missing_quantity_kg: NonNegativeTradeWeight = 0.0
+    received_by: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "received_by", 1, 200))]
     model_config = ConfigDict(extra="forbid")
 
 
 class RejectDeliveryRequest(BaseModel):
-    reason: str
-    received_by: str
+    reason: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "reason", 1, 500))]
+    received_by: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "received_by", 1, 200))]
     model_config = ConfigDict(extra="forbid")
 
 
@@ -81,16 +84,25 @@ async def list_delivery_reports(
     
     total = await db.delivery_reports.count_documents(query)
     reports = await db.delivery_reports.find(query).sort([("created_at", -1), ("_id", -1)]).skip((page - 1) * page_size).limit(page_size).to_list(page_size)
-    
+
+    sh_oids = [ObjectId(r["shipment_id"]) for r in reports if ObjectId.is_valid(str(r.get("shipment_id", "")))]
+    sh_map: dict[str, str] = {}
+    if sh_oids:
+        cursor = db.shipments.find({"_id": {"$in": sh_oids}}, {"shipment_id": 1})
+        if callable(getattr(cursor, "to_list", None)):
+            res = cursor.to_list(None)
+            if inspect.isawaitable(res):
+                for s in await res:
+                    if isinstance(s, dict) and s.get("_id"):
+                        sh_map[str(s["_id"])] = s.get("shipment_id")
+
     items = []
     for r in reports:
         doc = dict(r)
-        if ObjectId.is_valid(doc.get("shipment_id", "")):
-            sh = await db.shipments.find_one({"_id": ObjectId(doc["shipment_id"])}, {"shipment_id": 1})
-            if sh:
-                doc["shipment_public_id"] = sh.get("shipment_id")
+        if not doc.get("shipment_public_id"):
+            doc["shipment_public_id"] = sh_map.get(str(doc.get("shipment_id")))
         items.append(_report_response(doc))
-        
+
     return DeliveryReportListResponse(items=items, total=total, page=page, page_size=page_size)
 
 
@@ -152,7 +164,8 @@ async def _record_delivery(db, shipment, current_user, status, report_values):
     outcome = "DELIVERY_REJECTED" if status == "REJECTED" else ("DELIVERED" if status == "DELIVERED" else "PARTIALLY_DELIVERED")
     async def _transaction(session):
         if status != "REJECTED":
-            active = await db.sensor_alerts.count_documents({"shipment_id": str(shipment["_id"]), "status": "ACTIVE"}, session=session)
+            ship_keys = [k for k in (str(shipment["_id"]), shipment.get("shipment_id")) if k]
+            active = await db.sensor_alerts.count_documents({"shipment_id": {"$in": ship_keys}, "status": "ACTIVE"}, session=session)
             if active and not report_values.get("alerts_reviewed"):
                 raise ValidationError("Review the unresolved cold-chain alerts before confirming delivery")
         result = await db.delivery_reports.insert_one(to_mongo(report), session=session)
@@ -199,5 +212,8 @@ async def reject_delivery(shipment_id: str, data: RejectDeliveryRequest,
         raise ValidationError("Shipment must be OUT_FOR_DELIVERY")
     if not data.reason.strip() or not data.received_by.strip():
         raise ValidationError("Reason and received_by are required")
-    values = data.model_dump() | {"rejected_quantity_kg": shipment["loaded_weight_kg"]}
+    loaded = shipment.get("loaded_weight_kg")
+    if loaded is None:
+        raise ConflictError("Shipment has no verified loaded weight")
+    values = data.model_dump() | {"rejected_quantity_kg": loaded}
     return await _record_delivery(db, shipment, current_user, "REJECTED", values)

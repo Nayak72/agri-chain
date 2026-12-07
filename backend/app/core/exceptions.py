@@ -66,8 +66,9 @@ class AccountDisabledError(AgriChainException):
 class RateLimitError(AgriChainException):
     code = "RATE_LIMITED"
 
-    def __init__(self):
-        super().__init__("Too many login attempts. Try again shortly.", 429, {"retry_after_seconds": 60})
+    def __init__(self, retry_after_seconds: int = 60, message: str = "Too many attempts. Try again shortly."):
+        seconds = max(1, int(retry_after_seconds))
+        super().__init__(message, 429, {"retry_after_seconds": seconds})
 
 
 class InsufficientStockError(AgriChainException):
@@ -110,9 +111,13 @@ class LedgerError(AgriChainException):
 
 async def agri_chain_exception_handler(request: Request, exc: AgriChainException) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
-    logger.warning(f"AgriChainException: {exc.message}", extra={"details": exc.details})
+    logger.warning("AgriChainException [%s]: %s", exc.code, exc.message, extra={"request_id": request_id})
+    headers = {}
+    if exc.status_code == 429 and isinstance(exc.details, dict) and exc.details.get("retry_after_seconds"):
+        headers["Retry-After"] = str(exc.details["retry_after_seconds"])
     return JSONResponse(
         status_code=exc.status_code,
+        headers=headers or None,
         content={"error": {"code": exc.code, "message": exc.message, "details": exc.details,
                             "field_errors": [], "request_id": request_id}}
     )
@@ -120,7 +125,8 @@ async def agri_chain_exception_handler(request: Request, exc: AgriChainException
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
-    logger.warning(f"ValidationError: {exc.errors()}")
+    sanitized_summary = [f"{'.'.join(str(part) for part in error.get('loc', ()))}: {error.get('msg', '')}" for error in exc.errors()]
+    logger.warning("ValidationError: %s", sanitized_summary, extra={"request_id": request_id})
     field_errors = [{"field": ".".join(str(part) for part in error["loc"]), "message": error["msg"]}
                     for error in exc.errors()]
     return JSONResponse(
@@ -132,9 +138,10 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
-    logger.warning(f"HTTPException: {exc.detail}")
+    logger.warning("HTTPException [%s]: %s", exc.status_code, exc.detail, extra={"request_id": request_id})
     return JSONResponse(
         status_code=exc.status_code,
+        headers=getattr(exc, "headers", None),
         content={"error": {"code": f"HTTP_{exc.status_code}", "message": str(exc.detail), "details": {},
                             "field_errors": [], "request_id": request_id}}
     )
@@ -142,12 +149,12 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 
 async def duplicate_key_exception_handler(request: Request, exc: DuplicateKeyError) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
-    logger.warning(f"DuplicateKeyError: {exc}")
+    logger.warning("DuplicateKeyError occurred (request_id=%s)", request_id)
     return JSONResponse(
         status_code=409,
         content={"error": {"code": "DUPLICATE_KEY_CONFLICT",
                             "message": "A resource with this key or identifier already exists.",
-                            "details": {"details": str(exc)},
+                            "details": {},
                             "field_errors": [],
                             "request_id": request_id}}
     )
@@ -155,7 +162,7 @@ async def duplicate_key_exception_handler(request: Request, exc: DuplicateKeyErr
 
 async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
-    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    logger.exception("Unhandled exception (%s, request_id=%s)", type(exc).__name__, request_id)
     return JSONResponse(
         status_code=500,
         content={"error": {"code": "INTERNAL_SERVER_ERROR", "message": "Internal server error", "details": {},

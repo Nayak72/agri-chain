@@ -86,7 +86,7 @@ export default function DriversListPage() {
 
       {/* Grid of Drivers */}
       <ListPagination page={page} setPage={setPage} hasNext={driverList.length === 20} />
-      {isError ? <p role="alert">Unable to load records. <button onClick={() => refetch()}>Retry</button></p> : isLoading ? (
+      {isError ? <p role="alert" className="text-sm font-mono text-red-700">Unable to load records. <button type="button" onClick={() => refetch()} className="underline ml-1">Retry</button></p> : isLoading ? (
         <div className="h-64 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-3 border-[#244634]/20 border-t-[#244634] rounded-full animate-spin" />
           <span className="text-xs font-mono text-[#526357] animate-pulse">Reading driver records...</span>

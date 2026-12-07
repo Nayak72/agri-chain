@@ -25,11 +25,12 @@ class AuthService:
             "role": user_data["role"],
             "is_active": True,
             "is_approved": user_data["role"] != "TRANSPORTER",
+            "token_version": 0,
             "created_at": datetime.now(timezone.utc),
             "updated_at": datetime.now(timezone.utc),
         }
         result = await db.users.insert_one(user_doc)
-        return create_token_pair(str(result.inserted_id), user_data["email"], user_data["role"])
+        return create_token_pair(str(result.inserted_id), user_data["email"], user_data["role"], token_version=0)
 
     @staticmethod
     async def login(email: str, password: str):
@@ -43,4 +44,4 @@ class AuthService:
             raise UnauthorizedError("Account is deactivated")
         if not user.get("is_approved", True):
             raise UnauthorizedError("Account pending approval")
-        return create_token_pair(str(user["_id"]), user["email"], user["role"])
+        return create_token_pair(str(user["_id"]), user["email"], user["role"], token_version=user.get("token_version", 0))

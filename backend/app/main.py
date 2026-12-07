@@ -17,13 +17,13 @@ from app.db.mongodb import connect_to_mongo, close_mongo_connection, supports_tr
 from app.db.indexes import create_indexes, seed_initial_data
 from app.api.v1.router import api_router
 
+settings = get_settings()
+
 logging.basicConfig(
-    level=logging.INFO,
+    level=getattr(logging, settings.log_level.strip().upper(), logging.INFO),
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
-
-settings = get_settings()
 
 
 @asynccontextmanager
@@ -82,13 +82,17 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     os.makedirs(settings.upload_directory, exist_ok=True)
+    docs_url = "/docs" if settings.docs_enabled else None
+    redoc_url = "/redoc" if settings.docs_enabled else None
+    openapi_url = "/openapi.json" if settings.docs_enabled else None
     application = FastAPI(
         title=settings.app_name,
         description="Blockchain-Inspired Agricultural Supply Chain and Freight Transportation Management System",
         version="1.0.0",
-        redoc_url="/redoc",
+        redoc_url=redoc_url,
         lifespan=lifespan,
-        docs_url="/docs",
+        docs_url=docs_url,
+        openapi_url=openapi_url,
     )
 
     @application.middleware("http")
@@ -98,6 +102,12 @@ def create_app() -> FastAPI:
         request.state.request_id = request_id
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if request.url.path.startswith("/api/v1/auth"):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     application.add_middleware(
@@ -117,7 +127,12 @@ def create_app() -> FastAPI:
 
     @application.get("/")
     async def root():
-        return {"name": settings.app_name, "version": "1.0.0", "docs": "/docs", "health": "/health/live"}
+        return {
+            "name": settings.app_name,
+            "version": "1.0.0",
+            "docs": "/docs" if settings.docs_enabled else None,
+            "health": "/health/live",
+        }
 
     @application.get("/health/live")
     async def health_live():

@@ -18,10 +18,20 @@ import { useAuth } from '../../context/AuthContext'
 import PageHeader from '../../components/common/PageHeader'
 
 export default function SettingsPage() {
-  const { user } = useAuth()
+  const { user, logoutEverywhere } = useAuth()
   const [healthStatus, setHealthStatus] = useState(null)
   const [readyStatus, setReadyStatus] = useState(null)
   const [pingLoading, setPingLoading] = useState(false)
+  const [revokingAll, setRevokingAll] = useState(false)
+
+  const handleLogoutEverywhere = async () => {
+    setRevokingAll(true)
+    try {
+      await logoutEverywhere()
+    } finally {
+      setRevokingAll(false)
+    }
+  }
 
   const checkHealth = async () => {
     setPingLoading(true)
@@ -98,7 +108,7 @@ export default function SettingsPage() {
 
             <div className="flex items-center justify-between p-3.5 rounded-xl glass-inset border border-stone-200">
               <span className="text-stone-600 font-sans">Readiness Probe (/health/ready):</span>
-              {readyStatus?.status === 'ok' ? (
+              {(readyStatus?.status === 'ready' || readyStatus?.status === 'ok') ? (
                 <span className="flex items-center gap-1.5 text-emerald-700 font-bold">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600" /> READY FOR TRAFFIC
                 </span>
@@ -154,8 +164,19 @@ export default function SettingsPage() {
             </div>
 
             <div className="flex items-center justify-between p-3.5 rounded-xl glass-inset border border-stone-200">
-              <span className="text-stone-600 font-sans">Subject Token ID:</span>
-              <span className="text-stone-500 truncate max-w-[200px]">{user?.sub || 'N/A'}</span>
+              <span className="text-stone-600 font-sans">Account ID:</span>
+              <span className="text-stone-500 truncate max-w-[200px]">{user?.id || 'N/A'}</span>
+            </div>
+            <div className="pt-1 flex justify-end">
+              <button
+                type="button"
+                onClick={handleLogoutEverywhere}
+                disabled={revokingAll}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Lock className="h-3.5 w-3.5" />
+                <span>{revokingAll ? 'Signing out all sessions...' : 'Sign out all active sessions'}</span>
+              </button>
             </div>
           </div>
         </div>
@@ -178,16 +199,16 @@ export default function SettingsPage() {
               <span className="text-stone-900 font-bold">SHA-256 (Canonical JSON)</span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
-              <span className="text-stone-500 font-sans">Access Token Lifecycle:</span>
-              <span className="text-stone-900 font-medium">30 Min (Proactive Refresh at 25 Min)</span>
+              <span className="text-stone-500 font-sans">Session Token Lifecycle:</span>
+              <span className="text-stone-900 font-medium">8 Hours (Scoped jti + token_version)</span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
-              <span className="text-stone-500 font-sans">Refresh Token Storage:</span>
-              <span className="text-emerald-700 font-semibold">HttpOnly, SameSite=Lax Cookie</span>
+              <span className="text-stone-500 font-sans">Session Cookie Persistence:</span>
+              <span className="text-emerald-700 font-semibold">HttpOnly, SameSite=Strict Cookie</span>
             </div>
             <div className="flex items-center justify-between py-2">
               <span className="text-stone-500 font-sans">XSS Protection:</span>
-              <span className="text-emerald-700 font-semibold">In-Memory Token Store</span>
+              <span className="text-emerald-700 font-semibold">In-Memory Bearer Token Store</span>
             </div>
           </div>
         </div>
@@ -206,20 +227,20 @@ export default function SettingsPage() {
 
           <div className="space-y-2.5 font-mono text-xs text-stone-700">
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
-              <span className="text-stone-500 font-sans">Tomatoes & Tropical:</span>
-              <span className="text-[#244634] font-semibold">4.0°C – 8.0°C (85%–90% RH)</span>
+              <span className="text-stone-500 font-sans">Tomatoes:</span>
+              <span className="text-[#244634] font-semibold">7.0°C – 13.0°C (85%–95% RH)</span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
-              <span className="text-stone-500 font-sans">Apples & Pome Fruits:</span>
-              <span className="text-[#244634] font-semibold">0.0°C – 4.0°C (90%–95% RH)</span>
+              <span className="text-stone-500 font-sans">Apples:</span>
+              <span className="text-[#244634] font-semibold">-1.0°C – 4.0°C (90%–95% RH)</span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
-              <span className="text-stone-500 font-sans">Leafy Greens & Brassica:</span>
+              <span className="text-stone-500 font-sans">Leafy Greens (Spinach):</span>
               <span className="text-[#244634] font-semibold">0.0°C – 2.0°C (95%–100% RH)</span>
             </div>
             <div className="flex items-center justify-between py-2">
-              <span className="text-stone-500 font-sans">Potatoes & Root Veg:</span>
-              <span className="text-[#244634] font-semibold">8.0°C – 12.0°C (85%–90% RH)</span>
+              <span className="text-stone-500 font-sans">Potatoes:</span>
+              <span className="text-[#244634] font-semibold">7.0°C – 10.0°C (90%–95% RH)</span>
             </div>
           </div>
         </div>

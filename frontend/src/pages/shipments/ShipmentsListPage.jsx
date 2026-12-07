@@ -48,17 +48,19 @@ export default function ShipmentsListPage() {
         actions={
           <div className="flex items-center gap-2.5">
             <button
+              type="button"
               onClick={() => refetch()}
               disabled={isFetching}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-stone-200 glass-control text-stone-700 hover:bg-stone-50 hover:border-stone-300 shadow-sm transition-all disabled:opacity-60"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium rounded-lg border border-stone-200 glass-control text-stone-700 hover:bg-stone-50 hover:border-stone-300 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 text-stone-500 ${isFetching ? 'animate-spin' : ''}`} />
               <span>Sync</span>
             </button>
             {canCreate && (
               <button
+                type="button"
                 onClick={() => navigate('/shipments/new')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-[#244634] text-white hover:bg-[#1b3527] shadow-sm transition-all"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg bg-[#244634] text-white hover:bg-[#1b3527] shadow-sm transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Initialize Shipment</span>
@@ -84,9 +86,10 @@ export default function ShipmentsListPage() {
         <div className="flex flex-wrap items-center gap-1.5">
           {['ALL', 'DRIVER_ASSIGNED', 'LOADED', 'DISPATCHED', 'IN_TRANSIT', 'ARRIVED_AT_DESTINATION', 'OUT_FOR_DELIVERY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'DELIVERY_REJECTED', 'CANCELLED'].map(st => (
             <button
+              type="button"
               key={st}
               onClick={() => { setPage(1); setStatusFilter(st) }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer ${
                 statusFilter === st
                   ? 'bg-[#244634] text-white font-semibold shadow-xs'
                   : 'bg-stone-100 text-stone-600 hover:bg-stone-200/80 border border-transparent'
@@ -151,11 +154,11 @@ export default function ShipmentsListPage() {
                         {formatWeight(s.cargo_quantity_kg)}
                       </td>
                       <td className="px-6 py-4 text-stone-600 font-sans">
-                        <div className="font-medium text-stone-800">{s.vehicle_id || 'Unassigned'}</div>
-                        <div className="text-[11px] text-stone-400 font-mono">{s.driver_id || 'No driver'}</div>
+                        <div className="font-medium text-stone-800">{s.vehicle_registration || s.vehicle_id || 'Unassigned'}</div>
+                        <div className="text-[11px] text-stone-500 font-mono">{s.driver_name || s.driver_id || 'No driver'}</div>
                       </td>
                       <td className="px-6 py-4 font-sans">
-                        <StatusBadge status={s.status} />
+                        <StatusBadge status={s.status} context="shipment" />
                       </td>
                       <td className="px-6 py-4 text-stone-600">
                         <span className="inline-flex items-center gap-1.5 text-xs font-sans">

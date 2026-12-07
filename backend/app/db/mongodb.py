@@ -42,7 +42,7 @@ async def connect_to_mongo() -> bool:
         else:
             logger.warning("MongoDB is standalone; transactions are disabled")
     except Exception as e:
-        logger.error(f"MongoDB connection failed: {e}")
+        logger.error("MongoDB connection failed (%s) for %s", type(e).__name__, sanitized_uri)
         raise
     return _supports_transactions
 

@@ -5,12 +5,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Truck, AlertCircle, FileText, CheckCircle, Navigation } from 'lucide-react'
 import { freightBookingsApi, freightQuotesApi } from '../../api/commerce.api'
 import { useAuth } from '../../context/AuthContext'
+import { getApiError } from '../../utils/apiError'
 import { formatCurrency, formatWeight, formatDate, formatDateTime, getStatusColor, formatStatus } from '../../utils'
 import { Button } from '../../components/ui/button'
 import { Badge } from '../../components/ui/badge'
 import { Card, CardContent } from '../../components/ui/card'
 import { StatusBadge } from '../../components/common/StatusBadge'
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '../../components/ui/table'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../../components/ui/dialog'
 
 export default function FreightBookingDetailPage() {
   const { id } = useParams()
@@ -18,6 +20,7 @@ export default function FreightBookingDetailPage() {
   const queryClient = useQueryClient()
   const { user } = useAuth()
   const [errorMsg, setErrorMsg] = useState('')
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false)
 
   // Booking query
   const { data: booking, isLoading: bookingLoading, error: bookingError } = useQuery({
@@ -41,15 +44,20 @@ export default function FreightBookingDetailPage() {
       queryClient.invalidateQueries()
     },
     onError: (err) => {
-      const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Quotation acceptance failed.'
-      setErrorMsg(typeof msg === 'string' ? msg : JSON.stringify(msg))
+      setErrorMsg(getApiError(err, 'Quotation acceptance failed.').message)
     },
   })
 
   const cancelBooking = useMutation({
     mutationFn: () => freightBookingsApi.cancel(id),
-    onSuccess: () => queryClient.invalidateQueries(),
-    onError: err => setErrorMsg(err.response?.data?.detail || 'Unable to cancel this booking'),
+    onSuccess: () => {
+      setCancelDialogOpen(false)
+      queryClient.invalidateQueries()
+    },
+    onError: err => {
+      setCancelDialogOpen(false)
+      setErrorMsg(getApiError(err, 'Unable to cancel this booking').message)
+    },
   })
   if (bookingLoading) {
     return (
@@ -105,16 +113,25 @@ export default function FreightBookingDetailPage() {
                 <Badge variant="warning" size="sm" className="font-mono uppercase tracking-widest text-[10px]">
                   DISPATCH REQUEST
                 </Badge>
-                <StatusBadge status={booking.status} />
+                <StatusBadge status={booking.status} context="booking" />
               </div>
               <h1 className="text-3xl font-mono font-bold text-[#1B2A20] tracking-tight">{booking.booking_id || bookingKey}</h1>
               <p className="text-[#526357] text-sm mt-1.5">
-                PO Ref: <span className="text-[#244634] font-mono font-semibold">{booking.purchase_order_id}</span> • Pickup on {formatDate(booking.requested_pickup_date)}
+                PO Ref: <span className="text-[#244634] font-mono font-semibold">{booking.order_public_id || booking.purchase_order_id}</span> • Pickup on {formatDate(booking.requested_pickup_date)}
               </p>
             </div>
 
-            <div className="flex gap-3">
-              {isBuyerOrFarmer && (booking.can_cancel ?? (isOpen || booking.status === 'CONFIRMED')) && <Button disabled={cancelBooking.isPending} onClick={() => { if (window.confirm('Cancel this freight booking and its submitted quotations?')) cancelBooking.mutate() }}>Cancel booking</Button>}
+            <div className="flex flex-wrap gap-3 items-center">
+              {isBuyerOrFarmer && (booking.can_cancel ?? (isOpen || booking.status === 'CONFIRMED')) && (
+                <Button
+                  variant="outline"
+                  disabled={cancelBooking.isPending}
+                  onClick={() => setCancelDialogOpen(true)}
+                  className="border-red-200 text-red-700 hover:bg-red-50"
+                >
+                  Cancel booking
+                </Button>
+              )}
               {isTransporter && isOpen && quotes.some(q => ['SUBMITTED', 'ACCEPTED'].includes(q.status)) && <span>Quotation already submitted</span>}
               {isTransporter && booking.existing_shipment_id && <Button onClick={() => navigate(`/shipments/${booking.existing_shipment_id}`)}>View Existing Shipment</Button>}
               {isTransporter && booking.shipment_creation_reason && <span>{booking.shipment_creation_reason}</span>}
@@ -133,7 +150,7 @@ export default function FreightBookingDetailPage() {
           </div>
 
           {errorMsg && (
-            <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-mono">
+            <div role="alert" className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-mono">
               {errorMsg}
             </div>
           )}
@@ -194,7 +211,10 @@ export default function FreightBookingDetailPage() {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#ECE7DA] mt-4 text-[11px] font-mono text-[#526357]">
+            <div className="pt-4 border-t border-[#ECE7DA] mt-4 text-[11px] font-mono text-[#526357] space-y-1">
+              {booking.buyer_name && <div>Buyer: <span className="text-[#26312A]">{booking.buyer_name}</span></div>}
+              {booking.seller_name && <div>Seller: <span className="text-[#26312A]">{booking.seller_name}</span></div>}
+              {booking.batch_public_ids?.length > 0 && <div>Batches: <span className="text-[#244634] font-semibold">{booking.batch_public_ids.join(', ')}</span></div>}
             </div>
           </CardContent>
         </Card>
@@ -215,7 +235,7 @@ export default function FreightBookingDetailPage() {
           </span>
         </div>
 
-        {quotesError ? <p role="alert">Unable to load quotations. <button onClick={() => retryQuotes()}>Retry</button></p> : quotesLoading ? (
+        {quotesError ? <p role="alert" className="p-6 text-xs font-mono text-red-700">Unable to load quotations. <button type="button" onClick={() => retryQuotes()} className="underline ml-1">Retry</button></p> : quotesLoading ? (
           <div className="p-12 text-center text-[#526357] font-mono text-xs animate-pulse">
             Querying quotations ledger...
           </div>
@@ -259,7 +279,7 @@ export default function FreightBookingDetailPage() {
                 return (
                   <TableRow key={quoteKey} className="hover:glass-inset transition-colors border-[#ECE7DA]">
                     <TableCell className="font-bold text-[#244634] py-4">{q.quotation_id || quoteKey}</TableCell>
-                    <TableCell className="text-[#26312A]">{q.transporter_id}</TableCell>
+                    <TableCell className="text-[#26312A] font-sans font-medium">{q.transporter_name || q.transporter_public_id || q.transporter_id}</TableCell>
                     <TableCell className="text-[#526357]">{q.proposed_vehicle_category}</TableCell>
                     <TableCell className="text-[#B36B21]">{q.estimated_transit_hours} hrs</TableCell>
                     <TableCell className="text-[#244634] font-bold text-sm">
@@ -293,6 +313,30 @@ export default function FreightBookingDetailPage() {
           </Table>
         )}
       </Card>
+
+      <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Cancel Freight Booking</DialogTitle>
+            <DialogDescription>
+              Cancel booking {booking.booking_id || bookingKey} and withdraw any open carrier quotations?
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="outline" onClick={() => setCancelDialogOpen(false)} disabled={cancelBooking.isPending}>
+              Keep Booking
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={cancelBooking.isPending}
+              onClick={() => cancelBooking.mutate()}
+            >
+              {cancelBooking.isPending ? 'Cancelling...' : 'Confirm Cancellation'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

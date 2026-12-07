@@ -2,12 +2,13 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime, date
 from app.schemas.common import BaseSchema
+from app.schemas.validators import PositiveTradeWeight
 
 
 class FreightBookingBase(BaseModel):
     purchase_order_id: str
     batch_ids: List[str]
-    cargo_quantity_kg: float = Field(..., gt=0)
+    cargo_quantity_kg: PositiveTradeWeight
     package_count: int = Field(..., gt=0)
     pickup_city: str
     pickup_state: str

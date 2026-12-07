@@ -161,6 +161,7 @@ export function MobileNav({ open, onClose }) {
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close navigation"
             className="p-1.5 rounded-lg text-white/60 hover:bg-white/10 hover:text-white transition-colors"

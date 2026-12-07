@@ -4,8 +4,8 @@ dev:
 	docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 
 test:
-	cd backend && pytest -q
-	cd frontend && npm run typecheck && npm run lint && npm test -- --runInBand
+	cd backend && ./venv/bin/python -m pytest -q
+	cd frontend && npm run build && npm test
 
 seed:
 	cd backend && python -m scripts.seed_demo

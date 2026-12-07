@@ -68,7 +68,7 @@ export default function BatchDetailPage() {
                 <Badge variant="sage" size="sm" className="font-mono uppercase tracking-widest text-[10px]">
                   PRODUCE: {batch.produce_type}
                 </Badge>
-                <StatusBadge status={batch.status || 'AVAILABLE'} />
+                <StatusBadge status={batch.status || 'AVAILABLE'} context="inventory" />
               </div>
               <h1 className="text-3xl font-mono font-bold text-[#1B2A20] tracking-tight">{batch.batch_id}</h1>
               <p className="text-[#526357] text-sm mt-1.5 flex items-center gap-1.5">
@@ -132,6 +132,12 @@ export default function BatchDetailPage() {
                   <dt className="text-[#7A887E]">Estimated Shelf Life End</dt>
                   <dd className="text-[#B36B21] font-semibold">{formatDateTime(batch.estimated_shelf_life_end)}</dd>
                 </div>
+                {batch.farmer_name && (
+                  <div className="flex justify-between py-2 border-b border-[#ECE7DA]">
+                    <dt className="text-[#7A887E]">Grower / Farmer</dt>
+                    <dd className="text-[#1B2A20] font-sans font-semibold">{batch.farmer_name}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between py-2 border-b border-[#ECE7DA]">
                   <dt className="text-[#7A887E]">Origin Farm Node ID</dt>
                   <dd className="text-[#244634] cursor-pointer hover:underline font-semibold" onClick={() => navigate(`/farms/${batch.farm_id}`)}>

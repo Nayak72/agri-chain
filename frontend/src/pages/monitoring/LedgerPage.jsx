@@ -19,8 +19,10 @@ import {
   ArrowRight
 } from 'lucide-react'
 import { ledgerApi } from '../../api/monitoring.api'
+import { getApiError } from '../../utils/apiError'
 import { formatDate } from '../../utils'
 import PageHeader from '../../components/common/PageHeader'
+import ListPagination from '../../components/common/ListPagination'
 
 // Web Crypto helper for client-side SHA-256 demo
 async function sha256(message) {
@@ -30,7 +32,10 @@ async function sha256(message) {
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
+const LEDGER_PAGE_SIZE = 50
+
 export default function LedgerPage() {
+  const [page, setPage] = useState(1)
   const [blocks, setBlocks] = useState([])
   const [loading, setLoading] = useState(true)
   const [verifying, setVerifying] = useState(false)
@@ -48,22 +53,27 @@ export default function LedgerPage() {
   const [tamperedPayload, setTamperedPayload] = useState('{"temperature": 28.5, "tampered": true}')
   const [tamperSimResult, setTamperSimResult] = useState(null)
 
-  const fetchLedgerData = async () => {
+  const fetchLedgerData = async (targetPage = page, eventFilter = filterType) => {
     setLoading(true)
     setError(null)
     try {
-      const blocksRes = await ledgerApi.blocks({ page_size: 50 })
-      setBlocks(blocksRes.data || [])
+      const blocksRes = await ledgerApi.blocks({
+        page: targetPage,
+        page_size: LEDGER_PAGE_SIZE,
+        ...(eventFilter ? { event_type: eventFilter } : {}),
+      })
+      const rows = Array.isArray(blocksRes.data) ? blocksRes.data : blocksRes.data?.items || []
+      setBlocks(rows)
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to load ledger records')
+      setError(getApiError(err, 'Failed to load ledger records').message)
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    fetchLedgerData()
-  }, [])
+    fetchLedgerData(page, filterType)
+  }, [page, filterType])
 
   const handleVerifyLedger = async () => {
     setVerifying(true)
@@ -74,7 +84,7 @@ export default function LedgerPage() {
     } catch (err) {
       setVerifyResult({
         is_valid: false,
-        error: err.response?.data?.detail || 'Integrity check request failed',
+        error: getApiError(err, 'Integrity check request failed').message,
       })
     } finally {
       setVerifying(false)
@@ -148,19 +158,22 @@ export default function LedgerPage() {
           </span>
         }
         actions={
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <button
+              type="button"
               onClick={handleVerifyLedger}
               disabled={verifying}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-mono font-semibold uppercase rounded-lg bg-[#244634] hover:bg-[#1b3527] disabled:opacity-50 text-white shadow-xs transition-all"
+              className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-mono font-semibold uppercase rounded-lg bg-[#244634] hover:bg-[#1b3527] disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer"
             >
               <ShieldCheck className={`h-4 w-4 ${verifying ? 'animate-spin' : ''}`} />
               <span>{verifying ? 'Verifying Integrity...' : 'Verify Ledger Integrity'}</span>
             </button>
             <button
-              onClick={fetchLedgerData}
+              type="button"
+              onClick={() => fetchLedgerData(page, filterType)}
               disabled={loading}
-              className="p-2 rounded-lg border border-stone-200 glass-control text-stone-700 hover:bg-stone-50 shadow-xs transition-colors"
+              aria-label="Refresh ledger"
+              className="p-2 min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-stone-200 glass-control text-stone-700 hover:bg-stone-50 shadow-xs transition-colors cursor-pointer"
               title="Refresh ledger"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -266,8 +279,9 @@ export default function LedgerPage() {
           <div className="flex items-center gap-2">
             <Filter className="h-4 w-4 text-stone-400" />
             <select
+              aria-label="Filter by ledger event type"
               value={filterType}
-              onChange={(e) => setFilterType(e.target.value)}
+              onChange={(e) => { setPage(1); setFilterType(e.target.value) }}
               className="glass-control border border-stone-200 rounded-lg px-3 py-2 text-xs font-mono text-stone-800 focus:outline-none focus:ring-2 focus:ring-[#244634]/20 focus:border-[#244634]"
             >
               <option value="">All Event Types</option>
@@ -279,9 +293,11 @@ export default function LedgerPage() {
         </div>
 
         <span className="text-xs font-mono text-stone-500 shrink-0">
-          Showing {filteredBlocks.length} of {blocks.length} blocks
+          Page {page} · Showing {filteredBlocks.length} of {blocks.length} blocks
         </span>
       </div>
+
+      <ListPagination page={page} setPage={setPage} hasNext={blocks.length === LEDGER_PAGE_SIZE} />
 
       {/* Tampering Simulation Panel */}
       <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-6 shadow-xs">

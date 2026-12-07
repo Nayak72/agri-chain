@@ -1,4 +1,5 @@
 from enum import Enum
+import inspect
 from typing import Set, List, Optional
 from fastapi import Depends, HTTPException
 from bson import ObjectId
@@ -156,41 +157,63 @@ def require_permission(permission: str):
     return permission_dependency
 
 
+async def validate_token_user_session(db: AsyncIOMotorDatabase, token: str) -> tuple[dict, Optional[dict]]:
+    """Validate JWT signature/expiry, active/approved user, token_version, and jti revocation."""
+    payload = decode_token(token)
+    if not payload or payload.get("type") != "access":
+        raise UnauthorizedError("Invalid access token")
+
+    user_id = payload.get("sub")
+    if not user_id:
+        raise UnauthorizedError("Invalid token payload")
+
+    if db is None:
+        return payload, None
+
+    try:
+        object_id = ObjectId(user_id)
+    except Exception as exc:
+        raise UnauthorizedError("Invalid token subject") from exc
+
+    try:
+        user = await db.users.find_one({"_id": object_id})
+        jti = payload.get("jti")
+        revoked = None
+        if jti:
+            revoked_res = db.revoked_sessions.find_one({"jti": jti}, {"_id": 1})
+            if inspect.isawaitable(revoked_res):
+                revoked = await revoked_res
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="User service unavailable") from exc
+
+    if not user:
+        raise UnauthorizedError("User not found")
+    if not user.get("is_active", True):
+        raise AccountDisabledError()
+    if not user.get("is_approved", True):
+        raise AccountPendingApprovalError()
+
+    token_tv = payload.get("tv", 0)
+    user_tv = user.get("token_version", 0)
+    if isinstance(token_tv, bool) or not isinstance(token_tv, int) or token_tv != user_tv:
+        raise UnauthorizedError("Session invalidated; please log in again")
+    if revoked:
+        raise UnauthorizedError("Session has been revoked")
+
+    try:
+        payload["role"] = Role(str(user.get("role", "")).strip().upper()).value
+    except ValueError as exc:
+        raise ForbiddenError("Invalid user role") from exc
+    return payload, user
+
+
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: AsyncIOMotorDatabase = Depends(get_database)
 ) -> dict:
     if not credentials or not credentials.credentials:
         raise UnauthorizedError("Authentication required")
-    payload = decode_token(credentials.credentials)
-    if not payload or payload.get("type") != "access":
-        raise UnauthorizedError("Invalid access token")
-    
-    user_id = payload.get("sub")
-    if not user_id:
-        raise UnauthorizedError("Invalid token payload")
-        
-    if db is not None:
-        try:
-            object_id = ObjectId(user_id)
-        except Exception as exc:
-            raise UnauthorizedError("Invalid token subject") from exc
-        try:
-            user = await db.users.find_one({"_id": object_id})
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail="User service unavailable") from exc
-        if not user:
-            raise UnauthorizedError("User not found")
-        if not user.get("is_active", True):
-            raise AccountDisabledError()
-        if not user.get("is_approved", True):
-            raise AccountPendingApprovalError()
-
-    if db is not None:
-        try:
-            payload["role"] = Role(str(user.get("role", "")).strip().upper()).value
-        except ValueError as exc:
-            raise ForbiddenError("Invalid user role") from exc
+    payload, _ = await validate_token_user_session(db, credentials.credentials)
     return payload
 
 

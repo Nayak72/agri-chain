@@ -132,7 +132,7 @@ function RegistrationForm() {
 
         <CardContent className="pt-6">
           {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -141,10 +141,11 @@ function RegistrationForm() {
           <form onSubmit={handleSubmit} className="space-y-6">{isAdmin && <label className="block">Transporter<select required className="block w-full border glass-control rounded-xl p-2" value={form.transporter_id || ''} onChange={e => setForm(prev => ({ ...prev, transporter_id: e.target.value }))}><option value="">Select transporter</option>{carriers.map(t => <option key={t.id} value={t.id}>{t.company_name}</option>)}</select></label>}{carrierError && <p role="alert">Unable to load transporters.</p>}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="vehicle-reg-no" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Vehicle Registration No *
                 </label>
                 <Input
+                  id="vehicle-reg-no"
                   type="text"
                   required
                   name="registration_number"
@@ -156,10 +157,11 @@ function RegistrationForm() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="vehicle-category" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Fleet Category *
                 </label>
                 <Select
+                  id="vehicle-category"
                   name="category"
                   value={form.category}
                   onChange={handleChange}
@@ -172,21 +174,23 @@ function RegistrationForm() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="vehicle-type" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Vehicle Make / Body Type *
                 </label>
-                <Select name="vehicle_type" required value={form.vehicle_type} onChange={handleChange}>
+                <Select id="vehicle-type" name="vehicle_type" required value={form.vehicle_type} onChange={handleChange}>
                   {VEHICLE_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
                 </Select>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="vehicle-max-payload" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Max Payload Capacity (KG) *
                 </label>
                 <Input
+                  id="vehicle-max-payload"
                   type="number"
                   min="500"
+                  step="0.001"
                   required
                   name="max_payload_kg"
                   value={form.max_payload_kg}
@@ -214,10 +218,11 @@ function RegistrationForm() {
               {form.refrigeration_available && (
                 <div className="grid grid-cols-2 gap-4 pt-2 border-t border-[#C3D4C7]/50">
                   <div className="space-y-1">
-                    <label className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Min Temp (°C)</label>
+                    <label htmlFor="vehicle-temp-min" className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Min Temp (°C)</label>
                     <Input
+                      id="vehicle-temp-min"
                       type="number"
-                      step="0.5"
+                      step="0.1"
                       name="temperature_min"
                       value={form.temperature_min}
                       onChange={handleChange}
@@ -225,10 +230,11 @@ function RegistrationForm() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Max Temp (°C)</label>
+                    <label htmlFor="vehicle-temp-max" className="text-[10px] font-mono text-[#526357] uppercase font-semibold">Max Temp (°C)</label>
                     <Input
+                      id="vehicle-temp-max"
                       type="number"
-                      step="0.5"
+                      step="0.1"
                       name="temperature_max"
                       value={form.temperature_max}
                       onChange={handleChange}

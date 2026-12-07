@@ -236,7 +236,7 @@ export default function DashboardPage() {
         {workspaceError ? <p role="alert" className="text-sm text-red-700">Unable to load your operational metrics. Try Sync again.</p> : (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             {(workspace?.metrics || []).map(metric => <StatCard key={metric.key} icon={Layers} label={metric.label}
-              value={workspaceLoading ? '—' : `${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`} accent="forest" />)}
+              value={workspaceLoading || metric.value == null ? '—' : `${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`} accent="forest" />)}
             {workspaceLoading && <p className="text-sm text-ink-secondary">Loading operational metrics…</p>}
           </div>
         )}
@@ -254,6 +254,7 @@ export default function DashboardPage() {
                 Recent Shipments
               </CardTitle>
               <button
+                type="button"
                 onClick={() => navigate('/shipments')}
                 className="text-xs font-mono font-semibold text-forest hover:underline flex items-center gap-1 cursor-pointer"
               >
@@ -314,7 +315,7 @@ export default function DashboardPage() {
                               {displayId}
                             </td>
                             <td className="px-5 py-3.5">
-                              <StatusBadge status={s.status} />
+                              <StatusBadge status={s.status} context="shipment" />
                             </td>
                             <td className="px-5 py-3.5 text-xs text-ink-secondary font-mono hidden sm:table-cell">
                               {formatDateTime(s.created_at)}
@@ -344,6 +345,7 @@ export default function DashboardPage() {
                 const Icon = act.icon
                 return (
                   <button
+                    type="button"
                     key={act.label}
                     onClick={() => navigate(act.path)}
                     className="w-full text-left p-3.5 rounded-xl border border-border glass-control hover:border-forest/40 hover:bg-forest/5 hover:shadow-xs transition-all duration-150 cursor-pointer group flex items-start gap-3.5"

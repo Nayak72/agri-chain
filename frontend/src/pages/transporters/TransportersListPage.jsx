@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Plus, RefreshCw, Search, Truck, Check, AlertCircle, CheckCircle2, X } from 'lucide-react'
 import { transportersApi } from '../../api/commerce.api'
 import { useAuth } from '../../context/AuthContext'
+import { getApiError } from '../../utils/apiError'
 import { formatDateTime } from '../../utils'
 import { PageHeader } from '../../components/common/PageHeader'
 import { Button } from '../../components/ui/button'
@@ -58,8 +59,7 @@ export default function TransportersListPage() {
       setErrorMsg('')
     },
     onError: (err) => {
-      const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Approval failed.'
-      setErrorMsg(typeof msg === 'string' ? msg : JSON.stringify(msg))
+      setErrorMsg(getApiError(err, 'Approval failed.').message)
     },
   })
 
@@ -73,8 +73,7 @@ export default function TransportersListPage() {
       setErrorMsg('')
     },
     onError: (err) => {
-      const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Registration failed.'
-      setErrorMsg(typeof msg === 'string' ? msg : JSON.stringify(msg))
+      setErrorMsg(getApiError(err, 'Registration failed.').message)
     },
   })
 

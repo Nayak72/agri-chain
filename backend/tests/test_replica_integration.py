@@ -34,15 +34,20 @@ async def db(monkeypatch):
 
 
 async def stock_fixture(db, accepted=100):
+    from app.schemas.validators import ist_today
     farmer, manager, buyer = (str(ObjectId()) for _ in range(3))
-    await db.users.insert_many([{"_id": ObjectId(farmer), "role": "FARMER"}, {"_id": ObjectId(buyer), "role": "BUYER"}])
+    await db.users.insert_many([
+        {"_id": ObjectId(farmer), "role": "FARMER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(manager), "role": "WAREHOUSE_MANAGER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(buyer), "role": "BUYER", "is_active": True, "is_approved": True},
+    ])
     farm_id = (await db.farms.insert_one({"farmer_id": farmer, "is_active": True})).inserted_id
     warehouse_id = (await db.warehouses.insert_one({"manager_id": manager, "capacity_kg": 10000})).inserted_id
     batch_id = (await db.produce_batches.insert_one({
         "batch_id": f"TOM-{uuid4().hex[:8]}", "farmer_id": farmer, "farm_id": str(farm_id),
         "produce_type": "TOMATO", "initial_quantity_kg": accepted,
         "status": "CREATED", "quality_grade": "GRADE_A", "packaging_type": "CRATE",
-        "harvest_location": "Nashik", "estimated_shelf_life_end": date.today().isoformat(),
+        "harvest_location": "Nashik", "estimated_shelf_life_end": (ist_today() + timedelta(days=14)).isoformat(),
     })).inserted_id
     return farmer, manager, buyer, warehouse_id, batch_id
 
@@ -461,6 +466,7 @@ async def test_booking_index_upgrade_retains_cancelled_history(db):
 
 async def _simulator_shipment_fixture(db, *, status="IN_TRANSIT"):
     from app.db.indexes import create_indexes
+    from app.schemas.validators import ist_today
 
     farmer, manager, buyer = (str(ObjectId()) for _ in range(3))
     transporter_user = str(ObjectId())
@@ -468,6 +474,7 @@ async def _simulator_shipment_fixture(db, *, status="IN_TRANSIT"):
     other_driver_user = str(ObjectId())
     await db.users.insert_many([
         {"_id": ObjectId(farmer), "email": f"farmer-{farmer}@test.local", "role": "FARMER", "is_active": True, "is_approved": True},
+        {"_id": ObjectId(manager), "email": f"mgr-{manager}@test.local", "role": "WAREHOUSE_MANAGER", "is_active": True, "is_approved": True},
         {"_id": ObjectId(buyer), "email": f"buyer-{buyer}@test.local", "role": "BUYER", "is_active": True, "is_approved": True},
         {"_id": ObjectId(transporter_user), "email": f"trn-{transporter_user}@test.local", "role": "TRANSPORTER", "is_active": True, "is_approved": True},
         {"_id": ObjectId(driver_user), "email": f"drv-{driver_user}@test.local", "role": "DRIVER", "is_active": True, "is_approved": True},
@@ -479,7 +486,7 @@ async def _simulator_shipment_fixture(db, *, status="IN_TRANSIT"):
         "batch_id": f"TOM-{uuid4().hex[:8]}", "farmer_id": farmer, "farm_id": str(farm_id),
         "produce_type": "TOMATO", "initial_quantity_kg": 200,
         "status": "CREATED", "quality_grade": "GRADE_A", "packaging_type": "CRATE",
-        "harvest_location": "Nashik", "estimated_shelf_life_end": date.today().isoformat(),
+        "harvest_location": "Nashik", "estimated_shelf_life_end": (ist_today() + timedelta(days=14)).isoformat(),
     })).inserted_id
     await receive(db, manager, wh, batch, accepted=200)
     await create_indexes(db)
@@ -861,3 +868,70 @@ async def test_concurrent_manual_retry_and_playback_controller(db):
     reply = await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=simulation_id,
         operation_id="manual-2"), creator, db)
     assert reply["sequence"] == 1
+
+
+async def test_replica_concurrent_receipt_after_manager_reassignment_and_cold_zone(db):
+    from app.api.v1.endpoints import inventory as inv_ep
+
+    farmer, mgr_a, _buyer, wh, batch = await stock_fixture(db)
+    mgr_b_oid = ObjectId()
+    await db.users.insert_one({"_id": mgr_b_oid, "email": "mgrb@test", "role": "WAREHOUSE_MANAGER", "is_active": True, "is_approved": True})
+    await db.warehouses.update_one({"_id": wh}, {"$set": {"temperature_range_min": 2.0, "temperature_range_max": 6.0}})
+    bad_req = inv_ep.WarehouseReceiptCreate(
+        warehouse_id=str(wh),
+        batch_id=str(batch),
+        received_weight_kg=100.0,
+        accepted_weight_kg=100.0,
+        damaged_weight_kg=0.0,
+        rejected_weight_kg=0.0,
+        inspection_result="PASSED",
+        packaging_condition="GOOD",
+        storage_location="Bay 1",
+        cold_storage=True,
+    )
+    with pytest.raises(ValidationError, match="incompatible"):
+        await inv_ep.create_warehouse_receipt(str(wh), bad_req, {"sub": mgr_a, "role": "WAREHOUSE_MANAGER"}, db)
+
+    await db.warehouses.update_one({"_id": wh}, {"$set": {"manager_id": str(mgr_b_oid), "temperature_range_min": 7.0, "temperature_range_max": 12.0}})
+    with pytest.raises(ForbiddenError):
+        await inv_ep.create_warehouse_receipt(str(wh), bad_req, {"sub": mgr_a, "role": "WAREHOUSE_MANAGER"}, db)
+
+
+async def test_replica_two_scope_revocation_and_multi_session_alert_provenance(db):
+    from app.api.v1.endpoints.auth import forget_session, logout_everywhere
+    from app.core.permissions import validate_token_user_session
+    from app.core.security import create_token_pair
+
+    uid = str(ObjectId())
+    await db.users.insert_one({
+        "_id": ObjectId(uid),
+        "email": "rev@test",
+        "role": "DRIVER",
+        "is_active": True,
+        "is_approved": True,
+        "token_version": 0,
+    })
+    t1 = create_token_pair(uid, "rev@test", "DRIVER", token_version=0)["access_token"]
+    t2 = create_token_pair(uid, "rev@test", "DRIVER", token_version=0)["access_token"]
+    req_out = SimpleNamespace(headers={"Authorization": f"Bearer {t1}", "origin": "http://localhost:3000"}, cookies={}, url=SimpleNamespace(scheme="http"))
+    resp = SimpleNamespace(headers={}, delete_cookie=lambda *a, **kw: None)
+    await forget_session(req_out, resp, db)
+    with pytest.raises(UnauthorizedError):
+        await validate_token_user_session(db, t1)
+    assert (await validate_token_user_session(db, t2))[0]["sub"] == uid
+    await logout_everywhere(req_out, resp, {"sub": uid}, db)
+    with pytest.raises(UnauthorizedError):
+        await validate_token_user_session(db, t2)
+
+    ctx = await _simulator_shipment_fixture(db)
+    sid, driver = ctx["shipment_id"], ctx["driver"]
+    s1 = await sensors.start_simulation(sid, sensors.SimulationStart(scenario="TEMP_EXCURSION"), driver, db)
+    for step in range(4):
+        await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=s1["simulation_id"], operation_id=f"s1-{step}"), driver, db)
+    await sensors.control_simulation(sid, s1["simulation_id"], "stop", driver, db)
+    s2 = await sensors.start_simulation(sid, sensors.SimulationStart(scenario="TEMP_EXCURSION"), driver, db)
+    for step in range(4):
+        await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=s2["simulation_id"], operation_id=f"s2-{step}"), driver, db)
+    res_s1 = await sensors.get_sensor_alerts(sid, simulation_id=s1["simulation_id"], current_user=driver, db=db)
+    assert len(res_s1) >= 1 and s2["simulation_id"] in res_s1[0].session_ids
+

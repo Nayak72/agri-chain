@@ -1,35 +1,66 @@
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 from functools import lru_cache
+
+ALLOWED_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
 
 
 class Settings(BaseSettings):
     app_name: str = "AgriChain"
     app_env: str = "development"
-    
+
     mongodb_uri: str = "mongodb://localhost:27017/agri_chain?replicaSet=rs0"
     database_name: str = "agri_chain"
     allow_standalone_dev: bool = False
-    
+
     jwt_secret_key: str = "dev-secret-change-in-production"
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 480
-    
+
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000", "http://localhost:5173"]
-    
-    @field_validator("cors_origins", mode="before")
+    enable_docs: Optional[bool] = None
+    trust_proxy_headers: bool = False
+    trusted_proxy_ips: Annotated[list[str], NoDecode] = []
+
+    auth_rate_limit_max_attempts: int = 5
+    auth_rate_limit_window_seconds: int = 60
+    auth_register_max_attempts: int = 10
+    auth_register_window_seconds: int = 300
+    bcrypt_max_concurrency: int = 8
+
+    @field_validator("app_env", mode="before")
     @classmethod
-    def parse_cors_origins(cls, v: Any) -> list[str]:
+    def normalize_app_env(cls, v: Any) -> str:
+        val = str(v or "").strip().lower()
+        if not val:
+            raise ValueError("APP_ENV cannot be empty")
+        return val
+
+    @field_validator("cors_origins", "trusted_proxy_ips", mode="before")
+    @classmethod
+    def parse_csv_list(cls, v: Any) -> list[str]:
         if isinstance(v, str):
-            return [origin.strip() for origin in v.split(",") if origin.strip()]
+            return [item.strip() for item in v.split(",") if item.strip()]
         return v
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.enable_docs is not None:
+            return bool(self.enable_docs)
+        return self.app_env in ("development", "test")
 
     @model_validator(mode="after")
     def validate_security_settings(self) -> "Settings":
+        algo = (self.jwt_algorithm or "").strip().upper()
+        if algo not in ALLOWED_JWT_ALGORITHMS:
+            raise ValueError(f"Unsupported JWT_ALGORITHM: {self.jwt_algorithm}")
+        self.jwt_algorithm = algo
         if self.app_env not in ("development", "test"):
             if self.jwt_secret_key == "dev-secret-change-in-production" or len(self.jwt_secret_key) < 32:
                 raise ValueError("JWT_SECRET_KEY must be at least 32 characters outside development")
+            if self.allow_standalone_dev:
+                raise ValueError("ALLOW_STANDALONE_DEV cannot be enabled outside development/test")
         return self
     
     upload_directory: str = "uploads"

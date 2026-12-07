@@ -27,18 +27,26 @@ const badgeVariants = cva(
           'border-terracotta/30 bg-orange-50/80 text-[#B06F4E]',
         harvest:
           'border-harvest/40 bg-amber-50/80 text-[#8C6D3B]',
+        sage:
+          'border-[#C3D4C7] bg-[#E8EFE9] text-[#244634]',
         slate:
           'border-slate-200 bg-slate-100 text-slate-700',
+      },
+      size: {
+        default: 'px-2.5 py-0.5 text-xs',
+        sm: 'px-2 py-0.5 text-[11px]',
+        lg: 'px-3 py-1 text-sm',
       },
     },
     defaultVariants: {
       variant: 'default',
+      size: 'default',
     },
   }
 )
 
-function Badge({ className, variant, ...props }) {
-  return <div className={cn(badgeVariants({ variant }), className)} {...props} />
+function Badge({ className, variant, size, ...props }) {
+  return <div className={cn(badgeVariants({ variant, size }), className)} {...props} />
 }
 
 export { Badge, badgeVariants }

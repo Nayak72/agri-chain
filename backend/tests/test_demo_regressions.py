@@ -50,7 +50,7 @@ async def test_driver_retains_resolved_transporter():
     db.transporters.find_one = AsyncMock(return_value=carrier)
     db.drivers.find_one = AsyncMock(return_value=None)
     db.drivers.insert_one = AsyncMock(return_value=SimpleNamespace(inserted_id=ObjectId()))
-    result = await drivers.create_driver(drivers.DriverCreate(name='Driver', phone='123', city='Nashik', state='MH'), {'sub': 'carrier-user', 'role': 'TRANSPORTER'}, db)
+    result = await drivers.create_driver(drivers.DriverCreate(name='Driver', phone='+919876543210', city='Nashik', state='MH'), {'sub': 'carrier-user', 'role': 'TRANSPORTER'}, db)
     assert result.transporter_id == str(carrier['_id'])
 
 @pytest.mark.parametrize('field,value', [('produce_type', 'UNKNOWN'), ('category', 'VEGETABLES')])
@@ -95,5 +95,6 @@ async def test_order_rejects_unreceived_batch_and_seller_spoofing():
     db.users.find_one = AsyncMock(return_value={'role': 'FARMER'})
     for seller, message in [(batch['farmer_id'], 'warehouse'), ('other', 'does not own')]:
         with pytest.raises(ValidationError, match=message):
-            await purchase_orders.create_purchase_order(purchase_orders.PurchaseOrderCreate(batch_id=str(batch['_id']), seller_id=seller, produce_type='TOMATO', requested_quantity_kg=500, unit_price_paise=3000, preferred_delivery_date=date.today()), {'sub': 'buyer', 'role': 'BUYER'}, db)
+            from app.schemas.validators import ist_today
+            await purchase_orders.create_purchase_order(purchase_orders.PurchaseOrderCreate(batch_id=str(batch['_id']), seller_id=seller, produce_type='TOMATO', requested_quantity_kg=500, unit_price_paise=3000, preferred_delivery_date=ist_today()), {'sub': 'buyer', 'role': 'BUYER'}, db)
     db.purchase_orders.insert_one.assert_not_called()

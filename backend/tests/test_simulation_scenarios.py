@@ -279,3 +279,136 @@ def test_profile_scenario_boundaries(produce, scenario):
         assert math.isfinite(reading["temperature"]) and 0 <= reading["humidity"] <= 100
         assert reading["configured_temp_min"] == profile["min_temp_c"]
         assert reading["configured_temp_max"] == profile["max_temp_c"]
+        if scenario in ("NORMAL", "TRANSIT_DELAY"):
+            assert reading["temperature_status"] == "NORMAL"
+            assert reading["humidity_status"] == "NORMAL"
+            assert reading["status"] == "NORMAL"
+        if scenario == "HUMIDITY_EXCURSION" and 3 <= step < 7:
+            assert reading["humidity_status"] == "CRITICAL"
+
+
+@pytest.mark.parametrize("produce", ["SPINACH", "CABBAGE", "CARROT", "CAULIFLOWER"])
+def test_high_humidity_crops_use_downward_humidity_excursion(produce):
+    profile = PRODUCE_HANDLING_PROFILES[produce]
+    reading = generate_stateless_reading("high-rh", produce, "HUMIDITY_EXCURSION", 4, sim_algo_version=2)
+    assert reading["humidity"] < profile["min_humidity_pct"]
+    assert reading["humidity_status"] == "CRITICAL"
+    assert reading["status"] == "CRITICAL"
+
+
+def test_independent_metric_hysteresis_and_warning_escalation():
+    from app.services.sensor_simulator import classify_reading_detailed
+
+    # Humidity is CRITICAL while temperature drops back just within hysteresis (cannot hide temp hysteresis or vice versa)
+    prev = {
+        "temperature": 15.5,
+        "humidity": 88.0,
+        "configured_temp_min": 7.0,
+        "configured_temp_max": 13.0,
+        "configured_humidity_min": 85.0,
+        "configured_humidity_max": 95.0,
+        "temperature_status": "CRITICAL",
+        "humidity_status": "NORMAL",
+        "status": "CRITICAL",
+    }
+    curr = {
+        "temperature": 12.9,  # within 0.2C hysteresis of 13.0 max -> WARNING for temp
+        "humidity": 88.0,     # NORMAL for humidity
+        "configured_temp_min": 7.0,
+        "configured_temp_max": 13.0,
+        "configured_humidity_min": 85.0,
+        "configured_humidity_max": 95.0,
+    }
+    res = classify_reading_detailed(curr, prev)
+    assert res["temperature_status"] == "WARNING"
+    assert res["humidity_status"] == "NORMAL"
+    assert res["status"] == "WARNING"
+
+
+@pytest.mark.asyncio
+async def test_multi_session_alert_provenance_and_sequence_scoping(monkeypatch):
+    from app.api.v1.endpoints import sensors
+
+    ship_oid = ObjectId()
+    user_id = str(ObjectId())
+    alert_oid = ObjectId()
+    inserted_readings = []
+    session_links = {}
+    alerts_store = {}
+    recorded_sorts = []
+
+    async def _fake_txn(cb):
+        return await cb(None)
+
+    monkeypatch.setattr("app.api.v1.endpoints.sensors.run_in_txn", _fake_txn)
+    monkeypatch.setattr("app.api.v1.endpoints.sensors.assert_carrier_operational", AsyncMock())
+    monkeypatch.setattr("app.api.v1.endpoints.sensors.assert_can_view_shipment", AsyncMock())
+    monkeypatch.setattr("app.api.v1.endpoints.sensors.append_ledger_block", AsyncMock())
+
+    shipment_doc = {"_id": ship_oid, "shipment_id": "SHIP-SIM-01", "status": "IN_TRANSIT", "batch_ids": []}
+    run_doc = {
+        "_id": ObjectId(),
+        "simulation_id": "SIM-2",
+        "shipment_id": str(ship_oid),
+        "state": "RUNNING",
+        "auto_play": False,
+        "sequence": 4,
+        "interval_seconds": 60,
+        "scenario": "TEMP_EXCURSION",
+        "seed": "seed-2",
+        "sim_algo_version": 2,
+    }
+
+    class _MockCursor:
+        def sort(self, sort_spec, *_args):
+            recorded_sorts.append(sort_spec)
+            return self
+        def skip(self, _n):
+            return self
+        def limit(self, _n):
+            return self
+        async def to_list(self, _n):
+            return []
+
+    async def _upsert_link(filt, update, upsert=False, session=None):
+        key = (filt["alert_id"], filt["simulation_id"])
+        is_new = key not in session_links
+        doc = session_links.setdefault(key, dict(update.get("$setOnInsert", {})))
+        doc.update(update.get("$set", {}))
+        return SimpleNamespace(upserted_id=ObjectId() if is_new else None)
+
+    mock_db = MagicMock()
+    mock_db.shipments.find_one = AsyncMock(return_value=shipment_doc)
+    mock_db.shipments.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+    mock_db.simulation_sessions.find_one = AsyncMock(return_value=run_doc)
+    mock_db.simulation_sessions.update_one = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+    mock_db.sensor_readings.find = MagicMock(return_value=_MockCursor())
+    mock_db.sensor_readings.insert_one = AsyncMock(side_effect=lambda d, **_kw: inserted_readings.append(d))
+    # Simulate an existing ACTIVE alert created by SIM-1
+    alerts_store["ALERT-EXIST"] = {
+        "_id": alert_oid,
+        "alert_id": "ALERT-EXIST",
+        "shipment_id": str(ship_oid),
+        "simulation_id": "SIM-1",
+        "last_simulation_id": "SIM-1",
+        "session_count": 1,
+        "alert_type": "TEMPERATURE",
+        "severity": "WARNING",
+        "status": "ACTIVE",
+        "peak_excursion": 0.5,
+    }
+    mock_db.sensor_alerts.find_one = AsyncMock(side_effect=lambda q, **_kw: alerts_store["ALERT-EXIST"] if q.get("alert_type") == "TEMPERATURE" else None)
+    mock_db.sensor_alerts.update_one = AsyncMock(side_effect=lambda f, u, **_kw: alerts_store["ALERT-EXIST"].update(u.get("$set", {})))
+    mock_db.sensor_alerts.insert_one = AsyncMock(return_value=SimpleNamespace(inserted_id=ObjectId()))
+    mock_db.sensor_alert_sessions.update_one = AsyncMock(side_effect=_upsert_link)
+
+    await sensors._generate_reading(
+        str(ship_oid),
+        sensors.ReadingRequest(session_id="SIM-2"),
+        {"sub": user_id, "role": UserRole.DRIVER},
+        mock_db,
+    )
+    assert [("sequence", -1), ("timestamp", -1)] in recorded_sorts
+    assert ("ALERT-EXIST", "SIM-2") in session_links
+    assert alerts_store["ALERT-EXIST"]["last_simulation_id"] == "SIM-2"
+

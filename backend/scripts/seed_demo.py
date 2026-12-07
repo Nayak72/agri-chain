@@ -11,7 +11,9 @@ from app.db.unit_of_work import run_in_txn
 from app.core.security import get_password_hash
 from app.core.config import get_settings
 from app.core.constants import LedgerEventType
+from app.schemas.validators import ist_today
 from app.services.ledger_service import append_ledger_block
+from app.utils.mongo import to_mongo
 
 USERS = [
     ("admin", "ADMIN", "System Administrator"),
@@ -57,10 +59,10 @@ async def seed():
             users[role] = await ensure(db, "users", {"email": email}, {
                 "email": email, "password_hash": get_password_hash(PASSWORD_BY_ROLE[role]),
                 "full_name": full_name, "role": role, "is_active": True,
-                "is_approved": True, "created_at": now, "updated_at": now,
+                "is_approved": True, "token_version": 0, "created_at": now, "updated_at": now,
             })
         await ensure(db, "produce_catalogue", {"produce_type": "TOMATO"}, {
-            "produce_type": "TOMATO", "name": "Tomato", "category": "VEGETABLE", "unit": "KG",
+            "produce_type": "TOMATO", "name": "Tomato", "category": "VEGETABLE", "unit": "kg",
             "is_active": True, "created_at": now, "updated_at": now,
         })
         farmer_id = str(users["FARMER"]["_id"])
@@ -110,12 +112,12 @@ async def seed():
                 "farmer_id": farmer_id, "farm_id": str(farm["_id"]),
                 "harvest_location": "Nashik", "initial_quantity_kg": 2000,
                 "quality_grade": "GRADE_A", "packaging_type": "CRATE",
-                "estimated_shelf_life_end": (now + timedelta(days=14)).date().isoformat(),
+                "estimated_shelf_life_end": datetime.combine(ist_today() + timedelta(days=14), datetime.min.time(), tzinfo=timezone.utc),
                 "status": "CREATED", "created_by": farmer_id,
                 "created_at": now, "updated_at": now,
             }
             async def create_batch(session):
-                result = await db.produce_batches.insert_one(batch, session=session)
+                result = await db.produce_batches.insert_one(to_mongo(batch), session=session)
                 await append_ledger_block(
                     db, event_type=LedgerEventType.PRODUCE_BATCH_CREATED,
                     entity_type="PRODUCE_BATCH", entity_id=str(result.inserted_id),

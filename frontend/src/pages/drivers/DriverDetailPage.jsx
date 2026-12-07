@@ -119,8 +119,8 @@ export default function DriverDetailPage() {
                 <dd className="text-[#26312A] font-semibold">{driver.driver_id || driver.id || driver._id}</dd>
               </div>
               <div className="flex justify-between py-2 border-b border-[#ECE7DA]">
-                <dt className="text-[#7A887E]">Carrier Transporter ID</dt>
-                <dd className="text-[#26312A]">{driver.transporter_id}</dd>
+                <dt className="text-[#7A887E]">Carrier Transporter</dt>
+                <dd className="text-[#26312A] font-sans font-medium">{driver.transporter_name || driver.transporter_id}</dd>
               </div>
               <div className="flex justify-between py-2 border-b border-[#ECE7DA]">
                 <dt className="text-[#7A887E]">Current Assignment</dt>

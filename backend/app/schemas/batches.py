@@ -1,14 +1,15 @@
 from pydantic import BaseModel, Field
-from typing import Optional, List
-from datetime import datetime, date
+from typing import Optional
+from datetime import datetime
 from app.schemas.common import BaseSchema
+from app.schemas.validators import PositiveBatchWeight
 
 
 class BatchBase(BaseModel):
     produce_type: str
     farm_id: str
     harvest_location: str
-    initial_quantity_kg: float = Field(..., gt=0)
+    initial_quantity_kg: PositiveBatchWeight
     quality_grade: str = "GRADE_A"
     packaging_type: str = "CRATE"
     estimated_shelf_life_days: int = Field(..., gt=0)

@@ -58,6 +58,7 @@ def mock_db_for_return():
     inv_id = ObjectId()
     po_id = ObjectId()
     wh_id = ObjectId()
+    wh_mgr_id = str(ObjectId())
 
     shipment = {
         "_id": ship_id,
@@ -115,7 +116,7 @@ def mock_db_for_return():
 
     warehouse = {
         "_id": wh_id,
-        "manager_id": "user_wh_01",
+        "manager_id": wh_mgr_id,
         "capacity_kg": 10000.0,
         "cold_storage_capacity_kg": 5000.0,
         "has_refrigeration": True,
@@ -126,6 +127,7 @@ def mock_db_for_return():
     db.purchase_orders.find_one = AsyncMock(return_value=po)
     db.warehouses.find_one = AsyncMock(return_value=warehouse)
     db.delivery_reports.find_one = AsyncMock(return_value=None)
+    db.users.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
 
     db.shipments.update_one = AsyncMock(return_value=MagicMock(matched_count=1, modified_count=1))
     db.inventory_items.update_one = AsyncMock(return_value=MagicMock(matched_count=1, modified_count=1))
@@ -145,6 +147,7 @@ def mock_db_for_return():
     )
 
     db._ship_id = str(ship_id)
+    db._wh_mgr_id = wh_mgr_id
     return db
 
 
@@ -162,7 +165,7 @@ async def test_receive_partial_return_success(mock_db_for_return, monkeypatch):
         received_by="Manager John",
         inspected_usable=True,
     )
-    current_user = {"sub": "user_wh_01", "role": UserRole.WAREHOUSE_MANAGER}
+    current_user = {"sub": db._wh_mgr_id, "role": UserRole.WAREHOUSE_MANAGER}
 
     result = await receive_partial_shipment_return(db._ship_id, payload, current_user, db)
 
@@ -175,11 +178,17 @@ async def test_receive_partial_return_success(mock_db_for_return, monkeypatch):
     assert "RETURN_RECEIPT_DAMAGED" in movement_types
     assert "RETURN_RECEIPT_REJECTED" in movement_types
 
-    # Check that damaged and rejected update_one was called on inventory_items
+    # Check that damaged and rejected atomic integer-gram updates were applied on inventory_items
     calls = [c.args for c in db.inventory_items.update_one.call_args_list]
-    increments = [c[1]["$inc"] for c in calls if "$inc" in c[1]]
-    has_damaged = any("damaged_kg" in inc for inc in increments)
-    has_rejected = any("rejected_kg" in inc for inc in increments)
+    set_stages = [
+        stage["$set"]
+        for c in calls
+        if isinstance(c[1], list)
+        for stage in c[1]
+        if isinstance(stage, dict) and "$set" in stage
+    ]
+    has_damaged = any("damaged_kg" in st and "damaged_g" in st for st in set_stages)
+    has_rejected = any("rejected_kg" in st and "rejected_g" in st for st in set_stages)
     assert has_damaged
     assert has_rejected
 

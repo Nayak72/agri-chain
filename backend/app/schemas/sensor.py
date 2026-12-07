@@ -21,6 +21,10 @@ class SensorReadingBase(BaseModel):
     configured_temp_max: Optional[float] = None
     configured_humidity_min: Optional[float] = None
     configured_humidity_max: Optional[float] = None
+    temperature_status: Optional[str] = None
+    humidity_status: Optional[str] = None
+    threshold_source: Optional[str] = None
+    sim_algo_version: Optional[int] = None
     status: str = "NORMAL"
 
 
@@ -32,6 +36,8 @@ class SensorReadingResponse(BaseSchema, SensorReadingBase):
 class SensorAlertBase(BaseModel):
     shipment_id: str
     simulation_id: Optional[str] = None
+    last_simulation_id: Optional[str] = None
+    session_count: int = 1
     reading_id: Optional[str] = None
     alert_type: str
     severity: str

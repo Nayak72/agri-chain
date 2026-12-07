@@ -66,9 +66,22 @@ export default function FreightBookingsListPage() {
         }
       />
 
-      <nav aria-label="Booking status" className="flex gap-4">
-        {[['ALL', 'All bookings'], ['OPEN', 'Open bookings'], ['AWARDED', 'Awarded bookings'], ['COMPLETED', 'Completed bookings']].map(([value, label]) =>
-          <button key={value} aria-pressed={value === group} onClick={() => { setPage(1); setGroup(value) }}>{label}</button>)}
+      <nav aria-label="Booking status" className="flex flex-wrap gap-2">
+        {[['ALL', 'All bookings'], ['OPEN', 'Open bookings'], ['AWARDED', 'Awarded bookings'], ['COMPLETED', 'Completed bookings']].map(([value, label]) => (
+          <button
+            type="button"
+            key={value}
+            aria-pressed={value === group}
+            onClick={() => { setPage(1); setGroup(value) }}
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer ${
+              value === group
+                ? 'bg-[#244634] text-white font-semibold shadow-xs'
+                : 'glass-control border border-[#E1DDD0] text-[#526357] hover:bg-[#F2EFE7]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
       </nav>
       {/* Search */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
@@ -157,7 +170,7 @@ export default function FreightBookingsListPage() {
                     </TableCell>
                     <TableCell className="text-[#B36B21]">{formatDate(b.requested_pickup_date)}</TableCell>
                     <TableCell>
-                      <StatusBadge status={b.status} />
+                      <StatusBadge status={b.status} context="booking" />
                     </TableCell>
                     <TableCell className="text-right">
                       <span className="text-[#244634] hover:underline font-semibold flex items-center justify-end gap-1">

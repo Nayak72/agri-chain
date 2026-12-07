@@ -84,9 +84,10 @@ export default function OrdersListPage() {
         <div className="flex flex-wrap gap-1.5">
           {STATUSES.map(st => (
             <button
+              type="button"
               key={st}
               onClick={() => { setPage(1); setStatusFilter(st) }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all cursor-pointer ${
                 statusFilter === st
                   ? 'bg-[#244634] text-white font-semibold shadow-xs'
                   : 'glass-control border border-[#E1DDD0] text-[#526357] hover:bg-[#F2EFE7] hover:text-[#26312A]'
@@ -156,7 +157,7 @@ export default function OrdersListPage() {
                     </TableCell>
                     <TableCell className="text-[#B36B21]">{formatDate(order.preferred_delivery_date)}</TableCell>
                     <TableCell>
-                      <StatusBadge status={order.status} />
+                      <StatusBadge status={order.status} context="order" />
                     </TableCell>
                     <TableCell className="text-right">
                       <span className="text-[#244634] hover:underline font-semibold flex items-center justify-end gap-1">

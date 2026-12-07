@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 
 export function PageHeader({
   badge,
+  eyebrow,
   title,
   serif = false,
   description,
@@ -12,10 +13,11 @@ export function PageHeader({
   children,
   className,
 }) {
+  const headerBadge = badge || eyebrow
   return (
     <div className={cn('mb-8 flex flex-col gap-4', className)}>
       {breadcrumbs && Array.isArray(breadcrumbs) && breadcrumbs.length > 0 && (
-        <nav className="flex items-center gap-1.5 text-xs text-stone-500 font-mono">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-stone-500 font-mono flex-wrap">
           {breadcrumbs.map((b, idx) => (
             <React.Fragment key={idx}>
               {idx > 0 && <span className="text-stone-300">/</span>}
@@ -33,15 +35,15 @@ export function PageHeader({
 
       <div className="flex flex-col md:flex-row md:flex-wrap md:items-end justify-between gap-4">
         <div className="min-w-0 flex-1">
-          {badge && (
+          {headerBadge && (
             <div className="mb-2">
-              {typeof badge === 'string' ? (
+              {typeof headerBadge === 'string' ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold uppercase tracking-wider bg-[#244634]/10 text-[#244634] border border-[#244634]/15">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#244634]" />
-                  {badge}
+                  {headerBadge}
                 </span>
               ) : (
-                badge
+                headerBadge
               )}
             </div>
           )}

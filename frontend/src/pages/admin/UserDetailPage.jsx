@@ -19,6 +19,7 @@ import {
   AlertTriangle
 } from 'lucide-react'
 import { usersApi } from '../../api/users.api'
+import { getApiError } from '../../utils/apiError'
 import { ROLES, ALL_ROLES } from '../../constants/roles'
 import { getRoleColor, getRoleLabel, formatDateTime } from '../../utils'
 import PageHeader from '../../components/common/PageHeader'
@@ -51,7 +52,7 @@ export default function UserDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
     },
     onError: (err) => {
-      setFeedback({ type: 'error', message: err.response?.data?.detail || 'Failed to approve user' })
+      setFeedback({ type: 'error', message: getApiError(err, 'Failed to approve user').message })
     },
   })
 
@@ -64,7 +65,7 @@ export default function UserDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
     },
     onError: (err) => {
-      setFeedback({ type: 'error', message: err.response?.data?.detail || 'Failed to suspend user' })
+      setFeedback({ type: 'error', message: getApiError(err, 'Failed to suspend user').message })
     },
   })
 
@@ -77,7 +78,7 @@ export default function UserDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
     },
     onError: (err) => {
-      setFeedback({ type: 'error', message: err.response?.data?.detail || 'Failed to activate user' })
+      setFeedback({ type: 'error', message: getApiError(err, 'Failed to activate user').message })
     },
   })
 
@@ -91,7 +92,7 @@ export default function UserDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['users'] })
     },
     onError: (err) => {
-      setFeedback({ type: 'error', message: err.response?.data?.detail || 'Failed to update user' })
+      setFeedback({ type: 'error', message: getApiError(err, 'Failed to update user').message })
     },
   })
 
@@ -123,7 +124,7 @@ export default function UserDetailPage() {
           <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto mb-3" />
           <h3 className="text-lg font-bold text-stone-900">User Record Not Found</h3>
           <p className="text-xs text-stone-500 mt-1 mb-6">
-            {error?.response?.data?.detail || 'The requested user profile does not exist or you lack admin authorization.'}
+            {getApiError(error, 'The requested user profile does not exist or you lack admin authorization.').message}
           </p>
           <button
             onClick={() => navigate('/users')}

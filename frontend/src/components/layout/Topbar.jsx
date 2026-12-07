@@ -75,6 +75,7 @@ export function Topbar({ onOpenMobile }) {
       {/* Left: Mobile hamburger & Breadcrumbs */}
       <div className="flex flex-1 items-center gap-3 min-w-0">
         <button
+          type="button"
           onClick={onOpenMobile}
           className="lg:hidden shrink-0 p-2 rounded-xl text-ink-secondary hover:bg-surface-muted hover:text-ink-primary transition-colors cursor-pointer"
           aria-label="Open navigation menu"
@@ -151,6 +152,7 @@ export function Topbar({ onOpenMobile }) {
             </div>
 
             <button
+              type="button"
               onClick={handleLogout}
               disabled={isLoggingOut}
               title="Sign out"

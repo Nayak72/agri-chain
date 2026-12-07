@@ -42,10 +42,12 @@ const FEATURE_CARDS = [
   },
 ]
 
+const utf8ByteLength = (str) => new TextEncoder().encode(str || '').length
+
 export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { login, devAccounts, isAuthenticated } = useAuth()
+  const { login, devAccounts, isAuthenticated, error: authContextError, logoutWarning } = useAuth()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -56,7 +58,8 @@ export default function LoginPage() {
   const [showDevPanel, setShowDevPanel] = useState(false)
 
   const validateEmail = (v) => /\S+@\S+\.\S+/.test(v)
-  const isValid = () => validateEmail(email) && password.length >= 6
+  const passwordValid = () => password.length > 0 && password.trim().length > 0 && utf8ByteLength(password) <= 72
+  const isValid = () => validateEmail(email) && passwordValid()
 
   const from = location.state?.from?.pathname || '/dashboard'
 
@@ -72,8 +75,16 @@ export default function LoginPage() {
     setTouched({ email: true, password: true })
     setFormError('')
 
-    if (!isValid()) {
-      setFormError('Please provide a valid email and password (min 6 characters).')
+    if (!validateEmail(email)) {
+      setFormError('Please provide a valid email address.')
+      return
+    }
+    if (!password || !password.trim()) {
+      setFormError('Please enter your password.')
+      return
+    }
+    if (utf8ByteLength(password) > 72) {
+      setFormError('Password must not exceed 72 UTF-8 bytes.')
       return
     }
 
@@ -150,22 +161,25 @@ export default function LoginPage() {
               <p className="text-ink-secondary text-sm mt-1">Sign in to your AgriChain workspace</p>
             </div>
 
-            {/* Error banner */}
-            {formError && (
-              <div className="mb-5 p-4 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3">
+            {/* Error / Session Warning banner */}
+            {(formError || authContextError || logoutWarning) && (
+              <div role="alert" className="mb-5 p-4 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                <p className="text-xs text-red-700 font-medium leading-relaxed">{formError}</p>
+                <p className="text-xs text-red-700 font-medium leading-relaxed">
+                  {formError || authContextError || logoutWarning}
+                </p>
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
               {/* Email */}
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-ink-secondary uppercase tracking-wider ml-0.5">
+                <label htmlFor="login-email" className="text-xs font-mono font-semibold text-ink-secondary uppercase tracking-wider ml-0.5">
                   Email Address
                 </label>
                 <div className="relative">
                   <input
+                    id="login-email"
                     type="email"
                     autoComplete="email"
                     value={email}
@@ -188,18 +202,19 @@ export default function LoginPage() {
 
               {/* Password */}
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-ink-secondary uppercase tracking-wider ml-0.5">
+                <label htmlFor="login-password" className="text-xs font-mono font-semibold text-ink-secondary uppercase tracking-wider ml-0.5">
                   Password
                 </label>
                 <div className="relative">
                   <input
+                    id="login-password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     onBlur={() => setTouched(t => ({ ...t, password: true }))}
                     className={`w-full rounded-xl border ${
-                      touched.password && password.length < 6
+                      touched.password && !passwordValid()
                         ? 'border-red-400 focus:border-red-500 ring-red-100'
                         : 'border-border focus:border-forest'
                     } glass-control px-3.5 py-2.5 text-sm text-ink-primary placeholder:text-ink-tertiary focus:outline-none focus:ring-2 focus:ring-forest/15 transition-all font-mono pr-11`}
@@ -252,6 +267,7 @@ export default function LoginPage() {
                     Dev Preset Accounts
                   </span>
                   <button
+                    type="button"
                     onClick={() => setShowDevPanel(!showDevPanel)}
                     className="text-[11px] font-mono text-forest hover:underline cursor-pointer"
                   >

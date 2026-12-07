@@ -18,6 +18,9 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { ROLES } from '../../constants/roles'
+import { getApiError } from '../../utils/apiError'
+
+const utf8ByteLength = (str) => new TextEncoder().encode(str || '').length
 
 const ROLE_OPTIONS = [
   {
@@ -90,8 +93,12 @@ export default function RegisterPage() {
       setFormError('Please provide a valid email address')
       return
     }
-    if (formData.password.length < 6) {
-      setFormError('Password must be at least 6 characters long')
+    if (formData.password.length < 8) {
+      setFormError('Password must be at least 8 characters long')
+      return
+    }
+    if (utf8ByteLength(formData.password) > 72) {
+      setFormError('Password must not exceed 72 UTF-8 bytes')
       return
     }
     if (formData.password !== formData.confirm_password) {
@@ -117,14 +124,7 @@ export default function RegisterPage() {
         navigate('/dashboard')
       }
     } catch (err) {
-      const detail = err.response?.data?.detail
-      if (typeof detail === 'string') {
-        setFormError(detail)
-      } else if (Array.isArray(detail)) {
-        setFormError(detail.map(d => d.msg).join(', '))
-      } else {
-        setFormError(err.message || 'Failed to register account')
-      }
+      setFormError(getApiError(err, 'Failed to register account').message)
     } finally {
       setLoading(false)
     }
@@ -158,7 +158,7 @@ export default function RegisterPage() {
 
         <div className="glass-panel border border-border rounded-3xl p-6 sm:p-8 shadow-sm">
           {formError && (
-            <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3 text-red-800 text-xs sm:text-sm">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
               <div className="font-medium leading-relaxed">{formError}</div>
             </div>
@@ -167,12 +167,13 @@ export default function RegisterPage() {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* Full Name */}
             <div>
-              <label className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
+              <label htmlFor="reg-full-name" className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
                 Full Name *
               </label>
               <div className="relative">
                 <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-tertiary" />
                 <input
+                  id="reg-full-name"
                   type="text"
                   required
                   value={formData.full_name}
@@ -186,12 +187,13 @@ export default function RegisterPage() {
             {/* Email & Phone */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
+                <label htmlFor="reg-email" className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
                   Email Address *
                 </label>
                 <div className="relative">
                   <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-tertiary" />
                   <input
+                    id="reg-email"
                     type="email"
                     required
                     value={formData.email}
@@ -203,12 +205,13 @@ export default function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
+                <label htmlFor="reg-phone" className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
                   Phone Number
                 </label>
                 <div className="relative">
                   <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-tertiary" />
                   <input
+                    id="reg-phone"
                     type="tel"
                     value={formData.phone}
                     onChange={(e) => handleChange('phone', e.target.value)}
@@ -221,18 +224,21 @@ export default function RegisterPage() {
 
             {/* Role Selector */}
             <div>
-              <label className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-2">
+              <span id="reg-role-label" className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-2">
                 Operational Role *
-              </label>
-              <div className="space-y-2">
+              </span>
+              <div role="radiogroup" aria-labelledby="reg-role-label" className="space-y-2">
                 {ROLE_OPTIONS.map((opt) => {
                   const Icon = opt.icon
                   const isSelected = formData.role === opt.role
                   return (
-                    <div
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
                       key={opt.role}
                       onClick={() => handleChange('role', opt.role)}
-                      className={`p-3.5 rounded-2xl border cursor-pointer transition-all flex items-start gap-3.5 ${
+                      className={`w-full text-left p-3.5 rounded-2xl border cursor-pointer transition-all flex items-start gap-3.5 ${
                         isSelected
                           ? 'border-forest bg-forest/5 shadow-xs'
                           : 'border-border glass-control hover:bg-surface-muted/50'
@@ -248,7 +254,7 @@ export default function RegisterPage() {
                         <Icon className="w-4 h-4 stroke-[2]" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className={`text-sm font-bold ${isSelected ? 'text-forest' : 'text-ink-primary'}`}>
                             {opt.label}
                           </span>
@@ -264,7 +270,7 @@ export default function RegisterPage() {
                         </div>
                         <p className="text-xs text-ink-secondary mt-0.5 leading-relaxed">{opt.desc}</p>
                       </div>
-                    </div>
+                    </button>
                   )
                 })}
               </div>
@@ -273,22 +279,25 @@ export default function RegisterPage() {
             {/* Password Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
+                <label htmlFor="reg-password" className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
                   Password *
                 </label>
                 <div className="relative">
                   <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-tertiary" />
                   <input
+                    id="reg-password"
                     type={showPassword ? 'text' : 'password'}
                     required
+                    minLength={8}
                     value={formData.password}
                     onChange={(e) => handleChange('password', e.target.value)}
-                    placeholder="Min 6 characters"
+                    placeholder="8+ characters (max 72 bytes)"
                     className="w-full pl-10 pr-10 py-2.5 glass-control border border-border rounded-xl text-ink-primary text-sm placeholder:text-ink-tertiary focus:outline-none focus:border-forest focus:ring-2 focus:ring-forest/15 transition-all font-mono"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-3.5 top-1/2 -translate-y-1/2 text-ink-tertiary hover:text-ink-secondary cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -297,12 +306,13 @@ export default function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
+                <label htmlFor="reg-confirm-password" className="block text-xs font-mono font-semibold uppercase text-ink-secondary mb-1.5">
                   Confirm Password *
                 </label>
                 <div className="relative">
                   <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-tertiary" />
                   <input
+                    id="reg-confirm-password"
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={formData.confirm_password}

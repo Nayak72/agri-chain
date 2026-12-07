@@ -85,7 +85,7 @@ export default function ProduceCreatePage() {
 
         <CardContent className="pt-6">
           {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -93,10 +93,11 @@ export default function ProduceCreatePage() {
 
           <form onSubmit={handleSubmit} className="space-y-6">
             <div className="space-y-1.5">
-              <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+              <label htmlFor="produce-name" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                 Produce Name *
               </label>
               <Input
+                id="produce-name"
                 type="text"
                 name="name"
                 required
@@ -111,19 +112,20 @@ export default function ProduceCreatePage() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="produce-type" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   System Produce Code (Key) *
                 </label>
-                <Select name="produce_type" aria-label="Produce type" required value={form.produce_type} onChange={handleChange}>
+                <Select id="produce-type" name="produce_type" aria-label="Produce type" required value={form.produce_type} onChange={handleChange}>
                   <option value="">Select supported produce</option>
                   {PRODUCE_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="produce-category" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Category *
                 </label>
                 <Select
+                  id="produce-category"
                   name="category"
                   value={form.category}
                   onChange={handleChange}
@@ -136,10 +138,11 @@ export default function ProduceCreatePage() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+              <label htmlFor="produce-unit" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                 Standard Measurement Unit *
               </label>
               <Input
+                id="produce-unit"
                 type="text"
                 name="unit"
                 required
@@ -153,10 +156,11 @@ export default function ProduceCreatePage() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+              <label htmlFor="produce-description" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                 Handling & Storage Description
               </label>
               <Textarea
+                id="produce-description"
                 name="description"
                 rows={3}
                 value={form.description}

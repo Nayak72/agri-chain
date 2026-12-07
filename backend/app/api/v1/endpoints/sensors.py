@@ -1,11 +1,12 @@
-import json
 import hashlib
+import inspect
+import json
 import uuid
-from typing import Optional, List
+from typing import Annotated, Optional, List
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, Query, Request, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, BeforeValidator, Field, ConfigDict
 from bson import ObjectId
 from pymongo import ReturnDocument
 
@@ -16,10 +17,11 @@ from app.core.constants import (
     UserRole, AlertSeverity, AlertStatus,
     SensorScenario, PRODUCE_HANDLING_PROFILES, ShipmentStatus
 )
+from app.schemas.validators import clean_schema_str
 from app.services.ledger_service import append_ledger_block
 from app.core.constants import LedgerEventType
 from app.db.unit_of_work import run_in_txn
-from app.services.sensor_simulator import generate_stateless_reading, classify_reading
+from app.services.sensor_simulator import generate_stateless_reading, classify_reading_detailed
 from app.services.simulation_worker import get_worker_health
 from app.utils.serialization import to_response
 from app.utils.mongo import to_mongo, resolve_doc
@@ -48,6 +50,10 @@ class SensorReadingResponse(BaseModel):
     configured_temp_max: Optional[float] = None
     configured_humidity_min: Optional[float] = None
     configured_humidity_max: Optional[float] = None
+    temperature_status: Optional[str] = None
+    humidity_status: Optional[str] = None
+    threshold_source: Optional[str] = None
+    sim_algo_version: Optional[int] = None
     status: str = "NORMAL"
 
 
@@ -55,7 +61,11 @@ class SensorAlertResponse(BaseModel):
     id: str
     alert_id: Optional[str] = None
     shipment_id: str
+    shipment_public_id: Optional[str] = None
     simulation_id: Optional[str] = None
+    last_simulation_id: Optional[str] = None
+    session_count: int = 1
+    session_ids: List[str] = Field(default_factory=list)
     reading_id: Optional[str] = None
     alert_type: str = "EXCURSION"
     severity: str = "WARNING"
@@ -69,15 +79,18 @@ class SensorAlertResponse(BaseModel):
     configured_max: Optional[float] = None
     status: str = "ACTIVE"
     acknowledged_by: Optional[str] = None
+    acknowledged_by_name: Optional[str] = None
     acknowledged_at: Optional[datetime] = None
     resolved_by: Optional[str] = None
+    resolved_by_name: Optional[str] = None
     resolved_at: Optional[datetime] = None
     corrective_action: Optional[str] = None
     created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
 
 class AlertResolve(BaseModel):
-    corrective_action: str
+    corrective_action: Annotated[str, BeforeValidator(lambda v: clean_schema_str(v, "corrective_action", 1, 500))]
     model_config = ConfigDict(extra="forbid")
 
 
@@ -207,10 +220,12 @@ async def start_simulation(
         configured_range = await _booking_temperature_range(db, shipment, session)
         doc = {
             "monitoring_mode": "REFRIGERATED" if configured_range else "ENVIRONMENTAL",
+            "sim_algo_version": 2,
             "simulation_id": f"SIM-{uuid.uuid4().hex.upper()}",
             "shipment_id": str(shipment["_id"]),
             "scenario": data.scenario.value,
             "temperature_range": configured_range,
+            "threshold_source": "BOOKING_OVERRIDE" if configured_range else "PRODUCE_PROFILE",
             "seed": data.seed,
             "sequence": 0,
             "state": "RUNNING",
@@ -435,19 +450,34 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
             raise ConflictError("Simulation changed; retry")
         seed = run["seed"]
         temperature_range = run.get("temperature_range")
-        reading = generate_stateless_reading(seed, produce, scenario, step, temperature_range)
+        sim_algo_version = int(run.get("sim_algo_version") or 1)
+        reading = generate_stateless_reading(
+            seed,
+            produce,
+            scenario,
+            step,
+            temperature_range,
+            sim_algo_version=sim_algo_version,
+        )
+        if data.session_id:
+            previous_query = {"shipment_id": canonical_id, "simulation_id": data.session_id}
+            previous_sort = [("sequence", -1), ("timestamp", -1)]
+        else:
+            previous_query = {"shipment_id": canonical_id, "simulation_id": {"$in": [None, ""]}}
+            previous_sort = [("timestamp", -1), ("_id", -1)]
         previous_cursor = (
-            db.sensor_readings.find(
-                {"shipment_id": canonical_id, "simulation_id": data.session_id, "scenario": scenario},
-                session=session,
-            )
-            .sort("timestamp", -1)
+            db.sensor_readings.find(previous_query, session=session)
+            .sort(previous_sort)
             .limit(1)
         )
         previous_readings = await previous_cursor.to_list(1)
-        reading["status"] = classify_reading(reading, previous_readings[0] if previous_readings else None)
+        classification = classify_reading_detailed(reading, previous_readings[0] if previous_readings else None)
+        reading.update(classification)
+        threshold_source = run.get("threshold_source") or ("BOOKING_OVERRIDE" if temperature_range else "PRODUCE_PROFILE")
         document = {
             **reading,
+            "threshold_source": threshold_source,
+            "sim_algo_version": sim_algo_version,
             "operator_id": current_user["sub"],
             "execution_mode": "AUTOMATIC" if auto_owner else "MANUAL",
             **({"operation_id": data.operation_id} if data.operation_id else {}),
@@ -464,46 +494,107 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
         }
         await db.sensor_readings.insert_one(document, session=session)
         ranges = (
-            ("TEMPERATURE", reading["temperature"], reading["configured_temp_min"], reading["configured_temp_max"]),
-            ("HUMIDITY", reading["humidity"], reading["configured_humidity_min"], reading["configured_humidity_max"]),
+            ("TEMPERATURE", reading["temperature"], reading["configured_temp_min"], reading["configured_temp_max"], reading["temperature_status"]),
+            ("HUMIDITY", reading["humidity"], reading["configured_humidity_min"], reading["configured_humidity_max"], reading["humidity_status"]),
         )
-        for kind, value, low, high in ranges:
+        for kind, value, low, high, metric_status in ranges:
             if low <= value <= high:
                 continue
+            metric_severity = "CRITICAL" if metric_status == "CRITICAL" else "WARNING"
             existing = await db.sensor_alerts.find_one(
                 {"shipment_id": canonical_id, "alert_type": kind, "status": "ACTIVE"},
                 session=session,
             )
-            observation = {"latest_reading_id": document["reading_id"], "latest_observed_value": value,
-                           "last_observed_at": now}
+            observation = {
+                "latest_reading_id": document["reading_id"],
+                "latest_observed_value": value,
+                "last_observed_at": now,
+                "last_simulation_id": data.session_id,
+                "updated_at": now,
+            }
             excursion = max(low - value, value - high)
             if existing:
-                escalated = reading["status"] == "CRITICAL" and existing.get("severity") != "CRITICAL"
+                alert_public_id = existing.get("alert_id") or str(existing["_id"])
+                alert_oid_str = str(existing["_id"])
+                link_res = await db.sensor_alert_sessions.update_one(
+                    {"alert_id": alert_public_id, "simulation_id": data.session_id},
+                    {
+                        "$setOnInsert": {
+                            "alert_id": alert_public_id,
+                            "alert_object_id": alert_oid_str,
+                            "shipment_id": canonical_id,
+                            "simulation_id": data.session_id,
+                            "alert_type": kind,
+                            "first_reading_id": document["reading_id"],
+                            "created_at": now,
+                        },
+                        "$set": {
+                            "last_reading_id": document["reading_id"],
+                            "last_observed_value": value,
+                            "updated_at": now,
+                        },
+                        "$max": {"peak_excursion": excursion},
+                    },
+                    upsert=True,
+                    session=session,
+                )
+                escalated = metric_severity == "CRITICAL" and existing.get("severity") != "CRITICAL"
                 if escalated:
                     observation.update(severity="CRITICAL", escalated_at=now)
-                await db.sensor_alerts.update_one({"_id": existing["_id"]},
-                    {"$set": observation, "$max": {"peak_excursion": excursion}}, session=session)
+                update_ops: dict = {"$set": observation, "$max": {"peak_excursion": excursion}}
+                if getattr(link_res, "upserted_id", None) is not None:
+                    update_ops["$inc"] = {"session_count": 1}
+                await db.sensor_alerts.update_one({"_id": existing["_id"]}, update_ops, session=session)
                 if escalated:
                     await append_ledger_block(db, event_type=LedgerEventType.SENSOR_ALERT_ESCALATED,
                         entity_type="SENSOR_ALERT", entity_id=str(existing["_id"]), actor_id=current_user["sub"],
                         actor_role=current_user["role"], event_summary="Sensor alert escalated to critical",
-                        payload={"reading_id": document["reading_id"], "observed_value": value}, session=session)
+                        payload={"reading_id": document["reading_id"], "observed_value": value, "alert_type": kind}, session=session)
                 continue
+
+            alert_public_id = f"ALERT-{uuid.uuid4().hex[:12].upper()}"
             alert = {
-                **observation, "peak_excursion": excursion,
-                "alert_id": f"ALERT-{uuid.uuid4().hex[:12].upper()}",
+                **observation,
+                "peak_excursion": excursion,
+                "alert_id": alert_public_id,
                 "shipment_id": canonical_id,
                 "simulation_id": data.session_id,
+                "last_simulation_id": data.session_id,
+                "session_count": 1,
                 "reading_id": document["reading_id"],
                 "alert_type": kind,
-                "severity": reading["status"],
+                "severity": metric_severity,
                 "observed_value": value,
                 "configured_min": low,
                 "configured_max": high,
+                "threshold_source": threshold_source,
                 "status": "ACTIVE",
                 "created_at": now,
+                "updated_at": now,
             }
             result = await db.sensor_alerts.insert_one(alert, session=session)
+            await db.sensor_alert_sessions.update_one(
+                {"alert_id": alert_public_id, "simulation_id": data.session_id},
+                {
+                    "$setOnInsert": {
+                        "alert_id": alert_public_id,
+                        "alert_object_id": str(result.inserted_id),
+                        "shipment_id": canonical_id,
+                        "simulation_id": data.session_id,
+                        "alert_type": kind,
+                        "first_reading_id": document["reading_id"],
+                        "created_at": now,
+                    },
+                    "$set": {
+                        "last_reading_id": document["reading_id"],
+                        "last_observed_value": value,
+                        "updated_at": now,
+                    },
+                    "$max": {"peak_excursion": excursion},
+                },
+                upsert=True,
+                session=session,
+            )
             await append_ledger_block(
                 db,
                 event_type=LedgerEventType.SENSOR_ALERT_RAISED,
@@ -512,7 +603,7 @@ async def _generate_reading(shipment_id, data, current_user, db, auto_owner=None
                 actor_id=current_user["sub"],
                 actor_role=current_user["role"],
                 event_summary="Simulated sensor alert raised",
-                payload={"shipment_id": canonical_id, "alert_type": kind},
+                payload={"shipment_id": canonical_id, "alert_type": kind, "severity": metric_severity},
                 session=session,
             )
         return _serialize_session_doc(document)
@@ -553,6 +644,7 @@ async def get_sensor_alerts(
     page_size: int = Query(20, ge=1, le=100),
     status: Optional[AlertStatus] = None,
     severity: Optional[AlertSeverity] = None,
+    simulation_id: Optional[str] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_database),
     response: Response = None,
@@ -561,11 +653,37 @@ async def get_sensor_alerts(
     await assert_can_view_shipment(db, current_user, shipment)
 
     canonical_id = str(shipment["_id"])
-    query = {"$or": [{"shipment_id": canonical_id}, {"shipment_id": shipment.get("shipment_id")}]}
+    clauses: list[dict] = [{"$or": [{"shipment_id": canonical_id}, {"shipment_id": shipment.get("shipment_id")}]}]
     if status:
-        query["status"] = status.value if hasattr(status, "value") else str(status)
+        clauses.append({"status": status.value if hasattr(status, "value") else str(status)})
     if severity:
-        query["severity"] = severity.value if hasattr(severity, "value") else str(severity)
+        clauses.append({"severity": severity.value if hasattr(severity, "value") else str(severity)})
+    if simulation_id:
+        linked_alert_ids: list[str] = []
+        linked_oid_list: list[ObjectId] = []
+        sess_coll = getattr(db, "sensor_alert_sessions", None)
+        if sess_coll is not None and callable(getattr(sess_coll, "find", None)):
+            cur = sess_coll.find(
+                {"shipment_id": {"$in": [canonical_id, shipment.get("shipment_id")]}, "simulation_id": simulation_id},
+                {"alert_id": 1, "alert_object_id": 1},
+            )
+            if callable(getattr(cur, "to_list", None)):
+                res = cur.to_list(200)
+                if inspect.isawaitable(res):
+                    for link in await res:
+                        if isinstance(link, dict):
+                            if link.get("alert_id"):
+                                linked_alert_ids.append(link["alert_id"])
+                            if ObjectId.is_valid(str(link.get("alert_object_id", ""))):
+                                linked_oid_list.append(ObjectId(str(link["alert_object_id"])))
+        sim_or = [{"simulation_id": simulation_id}, {"last_simulation_id": simulation_id}]
+        if linked_alert_ids:
+            sim_or.append({"alert_id": {"$in": linked_alert_ids}})
+        if linked_oid_list:
+            sim_or.append({"_id": {"$in": linked_oid_list}})
+        clauses.append({"$or": sim_or})
+
+    query = clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
     if response is not None:
         response.headers["X-Active-Count"] = str(await db.sensor_alerts.count_documents({
@@ -578,7 +696,48 @@ async def get_sensor_alerts(
         .limit(page_size)
         .to_list(page_size)
     )
-    return [to_response(SensorAlertResponse, a) for a in alerts]
+    session_map: dict[str, list[str]] = {}
+    user_names: dict[str, str] = {}
+    if alerts:
+        alert_pub_ids = [a.get("alert_id") or str(a["_id"]) for a in alerts]
+        sess_coll = getattr(db, "sensor_alert_sessions", None)
+        if sess_coll is not None and callable(getattr(sess_coll, "find", None)):
+            scur = sess_coll.find({"alert_id": {"$in": alert_pub_ids}}, {"alert_id": 1, "simulation_id": 1}).sort("created_at", -1)
+            if callable(getattr(scur, "to_list", None)):
+                sres = scur.to_list(500)
+                if inspect.isawaitable(sres):
+                    for row in await sres:
+                        if isinstance(row, dict) and row.get("alert_id") and row.get("simulation_id"):
+                            session_map.setdefault(row["alert_id"], []).append(row["simulation_id"])
+        actor_oids = [
+            ObjectId(uid)
+            for a in alerts
+            for uid in (a.get("acknowledged_by"), a.get("resolved_by"))
+            if uid and ObjectId.is_valid(str(uid))
+        ]
+        if actor_oids:
+            ucur = db.users.find({"_id": {"$in": list(set(actor_oids))}}, {"full_name": 1})
+            if callable(getattr(ucur, "to_list", None)):
+                ures = ucur.to_list(None)
+                if inspect.isawaitable(ures):
+                    user_names = {str(u["_id"]): u.get("full_name") for u in await ures if isinstance(u, dict) and u.get("_id")}
+
+    enriched = []
+    for a in alerts:
+        doc = dict(a)
+        apub = doc.get("alert_id") or str(doc["_id"])
+        linked = session_map.get(apub, [])
+        if not linked:
+            fallback = [s for s in (doc.get("simulation_id"), doc.get("last_simulation_id")) if s]
+            linked = list(dict.fromkeys(fallback))
+        doc["shipment_public_id"] = shipment.get("shipment_id")
+        doc["session_ids"] = linked[:20]
+        doc["session_count"] = max(int(doc.get("session_count") or 1), len(linked) or 1)
+        doc["last_simulation_id"] = doc.get("last_simulation_id") or doc.get("simulation_id")
+        doc["acknowledged_by_name"] = user_names.get(str(doc.get("acknowledged_by")))
+        doc["resolved_by_name"] = user_names.get(str(doc.get("resolved_by")))
+        enriched.append(doc)
+    return [to_response(SensorAlertResponse, a) for a in enriched]
 
 
 @router.post("/sensor-alerts/{alert_id}/acknowledge")

@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Truck, Check, X, Ban, AlertCircle } from 'lucide-react'
 import { freightBookingsApi, ordersApi } from '../../api/commerce.api'
 import { useAuth } from '../../context/AuthContext'
+import { getApiError } from '../../utils/apiError'
 import { formatCurrency, formatWeight, formatDate, formatDateTime, getStatusColor, formatStatus } from '../../utils'
 import { Button } from '../../components/ui/button'
 import { Badge } from '../../components/ui/badge'
@@ -37,8 +38,7 @@ export default function OrderDetailPage() {
       queryClient.invalidateQueries()
     },
     onError: (err) => {
-      const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Accept failed.'
-      setActionError(typeof msg === 'string' ? msg : JSON.stringify(msg))
+      setActionError(getApiError(err, 'Accept failed.').message)
     },
   })
 
@@ -49,8 +49,7 @@ export default function OrderDetailPage() {
       queryClient.invalidateQueries()
     },
     onError: (err) => {
-      const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Reject failed.'
-      setActionError(typeof msg === 'string' ? msg : JSON.stringify(msg))
+      setActionError(getApiError(err, 'Reject failed.').message)
     },
   })
 
@@ -61,8 +60,7 @@ export default function OrderDetailPage() {
       queryClient.invalidateQueries()
     },
     onError: (err) => {
-      const msg = err.response?.data?.detail || err.response?.data?.message || err.message || 'Cancel failed.'
-      setActionError(typeof msg === 'string' ? msg : JSON.stringify(msg))
+      setActionError(getApiError(err, 'Cancel failed.').message)
     },
   })
 
@@ -119,7 +117,7 @@ export default function OrderDetailPage() {
                 <Badge variant="sage" size="sm" className="font-mono uppercase tracking-widest text-[10px]">
                   PRODUCE: {order.produce_type}
                 </Badge>
-                <StatusBadge status={order.status} />
+                <StatusBadge status={order.status} context="order" />
               </div>
               <h1 className="text-3xl font-mono font-bold text-[#1B2A20] tracking-tight">{order.order_id || orderKey}</h1>
               <p className="text-[#526357] text-sm mt-1.5">
@@ -154,9 +152,9 @@ export default function OrderDetailPage() {
                 </>
               )}
 
-              {bookingQuery.isError && <p role="alert">Unable to load freight bookings. <button onClick={() => bookingQuery.refetch()}>Retry</button></p>}
+              {bookingQuery.isError && <p role="alert" className="text-xs font-mono text-red-700">Unable to load freight bookings. <button type="button" onClick={() => bookingQuery.refetch()} className="underline ml-1">Retry</button></p>}
               {booking && <Button onClick={() => navigate(`/freight-bookings/${booking.id}`)}>View freight booking</Button>}
-              {order.status === 'ACCEPTED' && order.accepted_quantity_kg === 0 && <p>No usable cargo remains reserved. Close the order after reconciling its shipment.</p>}
+              {order.status === 'ACCEPTED' && order.accepted_quantity_kg === 0 && <p className="text-xs font-mono text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">No usable cargo remains reserved. Close the order after reconciling its shipment.</p>}
               {order.status === 'ACCEPTED' && order.accepted_quantity_kg > 0 && bookingQuery.isSuccess && !booking && (
                 <Button
                   variant="primary"
@@ -176,7 +174,7 @@ export default function OrderDetailPage() {
                 </Button>
               )}
 
-              {isBuyer && order.cancellation_blocker && <p>{order.cancellation_blocker}</p>}
+              {isBuyer && order.cancellation_blocker && <p className="text-xs font-mono text-[#526357] bg-[#F2EFE7] border border-[#E1DDD0] rounded-lg px-3 py-1.5">{order.cancellation_blocker}</p>}
               {!order.cancellation_blocker && ['PLACED', 'ACCEPTED'].includes(order.status) && isBuyer && (
                 <Button
                   variant="outline"
@@ -193,7 +191,7 @@ export default function OrderDetailPage() {
           </div>
 
           {actionError && (
-            <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-mono">
+            <div role="alert" className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-mono">
               {actionError}
             </div>
           )}
@@ -242,14 +240,20 @@ export default function OrderDetailPage() {
               </h3>
               <div className="space-y-3.5 text-xs font-mono">
                 <div>
-                  <span className="text-[#7A887E] block text-[10px] uppercase font-semibold">Provenance Batch ID</span>
-                  <span className="text-[#244634] font-bold">{order.batch_id || 'Not linked to single harvest lot'}</span>
+                  <span className="text-[#7A887E] block text-[10px] uppercase font-semibold">Provenance Batch</span>
+                  <span className="text-[#244634] font-bold">{order.batch_public_id || order.batch_id || 'Not linked to single harvest lot'}</span>
                 </div>
+                {order.seller_name && (
+                  <div>
+                    <span className="text-[#7A887E] block text-[10px] uppercase font-semibold">Seller</span>
+                    <span className="text-[#26312A] font-sans font-medium">{order.seller_name}</span>
+                  </div>
+                )}
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[#ECE7DA] mt-6 text-[11px] font-mono text-[#526357] flex justify-between items-center">
-              <span>Buyer: {order.buyer_id}</span>
+            <div className="pt-4 border-t border-[#ECE7DA] mt-6 text-[11px] font-mono text-[#526357] flex flex-wrap justify-between gap-2 items-center">
+              <span>Buyer: {order.buyer_name || order.buyer_id}</span>
               <span>Created: {formatDateTime(order.created_at)}</span>
             </div>
           </CardContent>

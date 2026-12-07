@@ -5,7 +5,9 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, AlertCircle, ShoppingBag } from 'lucide-react'
 import { ordersApi } from '../../api/commerce.api'
 import { batchesApi } from '../../api/agriculture.api'
-import { formatApiErrorMessage, rupeesToPaise } from '../../utils'
+import { formatApiErrorMessage, formatDate, rupeesToPaise } from '../../utils'
+
+const getIstTodayIso = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
 import { Select } from '../../components/ui/select'
@@ -89,6 +91,16 @@ export default function OrderCreatePage() {
       setError('Requested quantity exceeds available warehouse stock. Refresh and choose an available batch.')
       return
     }
+    const istToday = getIstTodayIso()
+    if (form.preferred_delivery_date && form.preferred_delivery_date < istToday) {
+      setError(`Preferred delivery date cannot be earlier than today (${istToday} IST).`)
+      return
+    }
+    const shelfEndIso = selectedBatch.estimated_shelf_life_end ? String(selectedBatch.estimated_shelf_life_end).slice(0, 10) : null
+    if (shelfEndIso && form.preferred_delivery_date && form.preferred_delivery_date > shelfEndIso) {
+      setError(`Preferred delivery date cannot exceed estimated shelf life end (${shelfEndIso}).`)
+      return
+    }
 
     const unitPricePaise = rupeesToPaise(form.unit_price_inr)
     if (unitPricePaise == null || unitPricePaise <= 0) {
@@ -150,7 +162,7 @@ export default function OrderCreatePage() {
 
         <CardContent className="pt-6">
           {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
+            <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3">
               <AlertCircle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -159,13 +171,19 @@ export default function OrderCreatePage() {
           {batchesError && <p role="alert">Unable to load available batches. Please retry.</p>}
           {batchesLoading && <p>Loading available batches…</p>}
           {!batchesLoading && !batchesError && !batches.length && <p>No available warehouse stock. Ask the warehouse manager to receive a batch first.</p>}
+          {(() => {
+            const activeBatch = batches.find(b => b.id === form.batch_id)
+            const shelfEndIso = activeBatch?.estimated_shelf_life_end ? String(activeBatch.estimated_shelf_life_end).slice(0, 10) : undefined
+            const istToday = getIstTodayIso()
+            return (
           <form onSubmit={handleSubmit} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="order-batch-select" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Select Provenance Batch *
                 </label>
                 <Select
+                  id="order-batch-select"
                   value={form.batch_id}
                   required
                   onChange={(e) => handleBatchSelect(e.target.value)}
@@ -181,27 +199,38 @@ export default function OrderCreatePage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="order-produce-readonly" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Produce Commodity Type *
                 </label>
-                <Input aria-label="Produce commodity" value={form.produce_type} readOnly />
+                <Input id="order-produce-readonly" aria-label="Produce commodity" value={form.produce_type} readOnly />
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+              <label htmlFor="order-seller-readonly" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                 Seller / Producer (Farmer) *
               </label>
-              <Input aria-label="Seller from selected batch" value={form.seller_id} readOnly />
-              <p className="text-xs text-stone-500">The seller is the owner of the selected batch.</p>
+              <Input
+                id="order-seller-readonly"
+                aria-label="Seller from selected batch"
+                value={activeBatch?.farmer_name ? `${activeBatch.farmer_name} (${form.seller_id})` : form.seller_id}
+                readOnly
+              />
+              <p className="text-xs text-stone-500">
+                The seller is the owner of the selected batch.
+                {activeBatch?.estimated_shelf_life_end && (
+                  <span className="ml-2 font-mono text-amber-800">Estimated shelf life end: {formatDate(activeBatch.estimated_shelf_life_end)}</span>
+                )}
+              </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="order-qty" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Requested Quantity (KG) *
                 </label>
                 <Input
+                  id="order-qty"
                   type="number"
                   step="0.001"
                   min="0.001"
@@ -215,10 +244,11 @@ export default function OrderCreatePage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+                <label htmlFor="order-price" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                   Agreed Unit Price (₹ / KG) *
                 </label>
                 <Input
+                  id="order-price"
                   type="number"
                   step="0.01"
                   min="0.01"
@@ -233,12 +263,15 @@ export default function OrderCreatePage() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
+              <label htmlFor="order-delivery-date" className="text-xs font-mono font-semibold text-[#526357] uppercase tracking-wider">
                 Preferred Delivery Date *
               </label>
               <Input
+                id="order-delivery-date"
                 type="date"
                 required
+                min={istToday}
+                max={shelfEndIso}
                 name="preferred_delivery_date"
                 value={form.preferred_delivery_date}
                 onChange={handleChange}
@@ -265,6 +298,8 @@ export default function OrderCreatePage() {
               </Button>
             </div>
           </form>
+            )
+          })()}
         </CardContent>
       </Card>
     </div>

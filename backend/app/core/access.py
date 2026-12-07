@@ -25,6 +25,8 @@ async def get_transporter_for_user(db: AsyncIOMotorDatabase, user: any, require_
 
 
 async def claim_operational_user(db, user_id, roles, session):
+    if not user_id or not ObjectId.is_valid(str(user_id)):
+        raise ForbiddenError("User role or account eligibility changed")
     result = await db.users.update_one(
         {"_id": ObjectId(user_id), "role": {"$in": roles},
          "is_active": {"$ne": False}, "is_approved": {"$ne": False}},
@@ -34,6 +36,8 @@ async def claim_operational_user(db, user_id, roles, session):
 
 
 async def claim_operational_carrier(db, carrier_id, session):
+    if not carrier_id or not ObjectId.is_valid(str(carrier_id)):
+        raise ForbiddenError("Carrier is no longer active and approved")
     result = await db.transporters.update_one(
         {"_id": ObjectId(carrier_id), "approval_status": "APPROVED", "is_active": {"$ne": False}},
         {"$inc": {"assignment_version": 1}}, session=session)
