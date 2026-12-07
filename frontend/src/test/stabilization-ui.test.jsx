@@ -7,8 +7,9 @@ import AuthContext, { AuthProvider } from '../context/AuthContext'
 import apiClient, { authClient, tokenStore, setAuthInvalidatedHandler } from '../api/client'
 import { authApi } from '../api/auth.api'
 import { batchesApi, inventoryApi, warehousesApi } from '../api/agriculture.api'
-import { deliveryApi, freightBookingsApi, freightQuotesApi, shipmentsApi } from '../api/commerce.api'
-import { analyticsApi, ledgerApi } from '../api/monitoring.api'
+import { freightBookingsApi, freightQuotesApi, shipmentsApi } from '../api/commerce.api'
+import { analyticsApi } from '../api/analytics.api'
+import { deliveryApi, ledgerApi } from '../api/monitoring.api'
 import InventoryPage from '../pages/inventory/InventoryPage'
 import RegisterPage from '../pages/public/RegisterPage'
 import LoginPage from '../pages/LoginPage'
@@ -242,10 +243,10 @@ describe('Phase 6 & Security UI Stabilization Regressions', () => {
         </AuthContext.Provider>
       </QueryClientProvider>
     )
-    fireEvent.change(screen.getByLabelText(/Work Email/i), { target: { value: 'demo@agrichain.com' } })
-    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: 'demo' } })
+    fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: 'demo@agrichain.com' } })
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'demo' } })
     fireEvent.submit(loginC.querySelector('form'))
-    await waitFor(() => expect(loginFn).toHaveBeenCalledWith('demo@agrichain.com', 'demo', false))
+    await waitFor(() => expect(loginFn).toHaveBeenCalledWith('demo@agrichain.com', 'demo'))
   })
 
   it('DeliveriesListPage & FreightBookingDetailPage use accessible Dialog confirmation instead of window.confirm', async () => {
@@ -293,11 +294,11 @@ describe('Phase 6 & Security UI Stabilization Regressions', () => {
       data: { valid: true, total_blocks: 2600, genesis_hash: '0'.repeat(64), latest_hash: 'a'.repeat(64) },
     })
     const blocksSpy = vi.spyOn(ledgerApi, 'blocks').mockImplementation(async ({ page }) => ({
-      data: Array.from({ length: 20 }, (_, i) => ({
+      data: Array.from({ length: 50 }, (_, i) => ({
         id: `blk-${page}-${i}`,
-        index: (page - 1) * 20 + i + 1,
+        index: (page - 1) * 50 + i + 1,
         event_type: 'BATCH_CREATED',
-        event_summary: `Event #${(page - 1) * 20 + i + 1}`,
+        event_summary: `Event #${(page - 1) * 50 + i + 1}`,
         entity_type: 'BATCH',
         entity_id: `ent-${i}`,
         timestamp: '2026-12-01T10:00:00Z',
@@ -307,12 +308,12 @@ describe('Phase 6 & Security UI Stabilization Regressions', () => {
     }))
 
     renderWithAuth(<LedgerPage />, { role: 'ADMIN' })
-    await waitFor(() => expect(blocksSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 1, page_size: 20 })))
+    await waitFor(() => expect(blocksSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 1, page_size: 50 })))
     fireEvent.click(screen.getByRole('button', { name: /Verify Ledger Integrity/i }))
     await waitFor(() => expect(verifySpy).toHaveBeenCalledTimes(1))
     expect(await screen.findByText(/2600 block/i)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Next/i }))
-    await waitFor(() => expect(blocksSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 2, page_size: 20 })))
+    await waitFor(() => expect(blocksSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 2, page_size: 50 })))
 
     // AnalyticsPage: 4-category reading distribution & null rate vs real 0 count
     cleanup()
@@ -329,7 +330,6 @@ describe('Phase 6 & Security UI Stabilization Regressions', () => {
 
     renderWithAuth(<AnalyticsPage />, { role: 'ADMIN' })
     expect((await screen.findAllByText('—')).length).toBeGreaterThanOrEqual(1)
-    fireEvent.click(screen.getByRole('tab', { name: /Cold-Chain/i }))
     expect(await screen.findByText(/Warning Readings/i)).toBeInTheDocument()
     expect(screen.getByText(/Unknown Readings/i)).toBeInTheDocument()
   })

@@ -67,6 +67,7 @@ class QualityMetrics(BaseModel):
     total_dispatched_quantity_kg: float
     inspected_quantity_kg: float = 0.0
     accepted_quantity_kg: float
+    delivered_quantity_kg: float = 0.0
     damaged_quantity_kg: float
     missing_quantity_kg: float
     rejected_quantity_kg: float
@@ -612,6 +613,7 @@ async def get_quality_analytics(
         "total_dispatched_quantity_kg": round(total_dispatched_kg, 2),
         "inspected_quantity_kg": round(inspected_kg, 2),
         "accepted_quantity_kg": round(accepted_qty, 2),
+        "delivered_quantity_kg": round(accepted_qty, 2),
         "damaged_quantity_kg": round(damaged_qty, 2),
         "missing_quantity_kg": round(max(0.0, missing_qty - recovered_qty), 3),
         "rejected_quantity_kg": round(rejected_qty, 2),

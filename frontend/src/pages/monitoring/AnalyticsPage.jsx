@@ -368,6 +368,14 @@ export default function AnalyticsPage() {
                     </div>
                   )}
                 </div>
+                {coldChainData && (
+                  <div className="mt-3 flex flex-wrap gap-3 text-xs font-mono text-stone-600 border-t border-stone-100 pt-3">
+                    <span>Normal Readings: {coldChainData.normal_readings ?? 0}</span>
+                    <span>Warning Readings: {coldChainData.warning_readings ?? 0}</span>
+                    <span>Critical Readings: {coldChainData.critical_readings ?? 0}</span>
+                    <span>Unknown Readings: {coldChainData.unknown_readings ?? 0}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>

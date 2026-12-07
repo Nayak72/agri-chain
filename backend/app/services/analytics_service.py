@@ -227,6 +227,7 @@ class AnalyticsService:
             "total_dispatched_quantity_kg": round(total_dispatched_kg, 2),
             "inspected_quantity_kg": round(inspected_kg, 2),
             "accepted_quantity_kg": round(accepted_qty, 2),
+            "delivered_quantity_kg": round(accepted_qty, 2),
             "damaged_quantity_kg": round(damaged_qty, 2),
             "missing_quantity_kg": round(missing_qty, 2),
             "rejected_quantity_kg": round(rejected_qty, 2),

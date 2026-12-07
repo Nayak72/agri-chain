@@ -40,6 +40,7 @@ export default function InventoryPage() {
     queryKey: ['batches'],
     queryFn: () => batchesApi.list().then(r => r.data),
     enabled: canReceive,
+    placeholderData: prev => prev,
   })
 
   const selectedBatch = batches.find(b => b.id === form.batch_id)
@@ -53,6 +54,7 @@ export default function InventoryPage() {
       cold_storage: form.cold_storage,
     }).then(r => r.data),
     enabled: canReceive,
+    placeholderData: prev => prev,
   })
 
   const mutation = useMutation({
@@ -70,7 +72,6 @@ export default function InventoryPage() {
       client.invalidateQueries({ queryKey: ['receipts'] })
       client.invalidateQueries({ queryKey: ['batches'] })
       client.invalidateQueries({ queryKey: ['warehouses'] })
-      setTab('stock')
     },
     onError: e => setError(getApiError(e, 'Receipt failed').message),
   })
