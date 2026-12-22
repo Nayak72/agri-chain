@@ -242,7 +242,7 @@ class TestRateLimitOriginAndHttpSecurity:
         db = MagicMock()
         db.users.find_one = AsyncMock(return_value=user)
         monkeypatch.setattr("app.api.v1.endpoints.auth._can_use_mongo_rate_limiter", lambda db: False)
-        monkeypatch.setattr(get_settings(), "database_name", "agri_chain_test")
+        db.name = "agri_chain_test"
         app.dependency_overrides[get_database] = lambda: db
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:

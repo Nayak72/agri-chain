@@ -16,7 +16,7 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: DATABASE_NAME
-        value: agri_chain_demo
+        value: agri_chain
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: JWT_ALGORITHM

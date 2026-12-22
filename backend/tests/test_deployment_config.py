@@ -58,6 +58,15 @@ class TestRenderConfiguration:
         assert "$PORT" in service["startCommand"]
         assert service["healthCheckPath"] == "/health/live"
 
+    def test_production_configs_select_existing_database(self):
+        from dotenv import dotenv_values
+
+        blueprint = yaml.safe_load((REPO_ROOT / "render.yaml").read_text())
+        variables = blueprint["services"][0]["envVars"]
+        render_db = next(item["value"] for item in variables if item["key"] == "DATABASE_NAME")
+        example = dotenv_values(REPO_ROOT / "backend" / ".env.example")
+        assert render_db == example["DATABASE_NAME"] == "agri_chain"
+
     def test_python_version_file(self):
         py_ver_path = REPO_ROOT / "backend" / ".python-version"
         assert py_ver_path.exists(), "backend/.python-version must exist"

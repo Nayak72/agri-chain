@@ -423,7 +423,7 @@ async def login(
             reason = "account_not_found"
         elif not password_hash:
             reason = "missing_password_hash"
-        logger.warning("Login rejected database=%s reason=%s", settings.database_name, reason)
+        logger.warning("Login rejected database=%s reason=%s", db.name, reason)
         await _consume_rate_limit(
             db,
             rate_key,

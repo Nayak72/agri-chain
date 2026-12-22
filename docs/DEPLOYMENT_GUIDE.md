@@ -27,7 +27,7 @@ This guide walks you step-by-step through deploying the AgriChain agricultural s
 +-------------------------------+                          +------------------------------------+
 |     GitHub Actions Cron       |------------------------->|       MongoDB Atlas (M0 Free)      |
 | Heartbeat every 10 min        |  GET /health/live        |   3-Node Replica Set Cluster       |
-| (.github/workflows/keepalive) |                          |   Database: agri_chain_demo        |
+| (.github/workflows/keepalive) |                          |   Database: agri_chain             |
 +-------------------------------+                          +------------------------------------+
 ```
 
@@ -117,7 +117,7 @@ Render Free Web Services use dynamic outbound IP addresses that change over time
    mongodb+srv://agrichain_app_user:<password>@agrichain-cluster.xxxxx.mongodb.net/?retryWrites=true&w=majority
    ```
 6. Replace `<password>` with the password you created in Step 3.
-7. Note the target database name: `agri_chain_demo` (or `agri_chain`).
+7. Use `agri_chain` for the existing accounts and business records. Reserve `agri_chain_demo` for isolated demonstrations.
 
 ---
 
@@ -166,7 +166,7 @@ If you prefer configuring via the Render Dashboard manually:
 | `PYTHON_VERSION` | `3.12.11` | Ensures supported Python 3.12 release |
 | `APP_ENV` | `production` | Enables production security & JWT checks |
 | `MONGODB_URI` | `mongodb+srv://<user>:<password>@cluster.mongodb.net/?retryWrites=true&w=majority` | Atlas connection string |
-| `DATABASE_NAME` | `agri_chain_demo` | Database name |
+| `DATABASE_NAME` | `agri_chain` | Existing accounts and business records |
 | `JWT_SECRET_KEY` | *(Click "Generate" or enter a 32+ char random string)* | Production JWT signing secret |
 | `JWT_ALGORITHM` | `HS256` | Token algorithm |
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | In-memory access JWT |
@@ -289,7 +289,7 @@ Render Free Web Services spin down (sleep) after 15 minutes of inactivity. To ke
 
 ## Part F — Seeding Demo Accounts Safely
 
-The repository includes a repeatable seed script (`backend/scripts/seed_demo.py`) that provisions:
+Skip this section when deploying against the existing `agri_chain` database. The repository includes a repeatable seed script (`backend/scripts/seed_demo.py`) that provisions:
 - Six demonstration users (Admin, Farmer, Warehouse Manager, Transporter, Driver, Buyer)
 - A sample Nashik farm
 - Produce catalog (Tomato)
@@ -394,7 +394,7 @@ Open the following URLs in your browser:
 
 ## Part H — Complete Demonstration Workflow (Smoke Test)
 
-Follow these steps to demonstrate the full application lifecycle:
+Use this walkthrough only with an isolated deployment pointing to the demo database seeded in Part F.
 
 1. **Login as Farmer**:
    - URL: `https://<YOUR-VERCEL-HOST>.vercel.app/login`
@@ -454,7 +454,9 @@ Follow these steps to demonstrate the full application lifecycle:
 - **Fix**: Update `destination` in `frontend/vercel.json` to your actual Render URL (e.g. `https://agrichain-backend.onrender.com/api/:path*`), commit, and push.
 
 ### 3. Login Fails with 401 Unauthorized
-A login response of `401 Invalid credentials` occurs before session creation. Check the private backend log for `Login rejected` at the time of the request. Confirm the database matches the intended Atlas cluster and Render’s `DATABASE_NAME`. The local default is `agri_chain` and the Render blueprint uses `agri_chain_demo`.
+A login response of `401 Invalid credentials` occurs before session creation. Check the private backend log for `Login rejected` at the time of the request. The backend selects the database using `DATABASE_NAME` even when the Atlas URI includes a database path.
+
+If the log shows `database=agri_chain_demo reason=account_not_found` for an existing production user, check the Render service’s **Environment** settings. Set `DATABASE_NAME=agri_chain`, save and redeploy. Verify that startup logs show `MongoDB connection successful database=agri_chain`. The production startup seed initializes reference data. It does not create demo accounts.
 
 - `account_not_found` means no account matched the normalized email. Check the email and database before provisioning any account. Follow Part F only for an isolated demo database.
 - `missing_password_hash` means the account has no stored password hash.

@@ -33,7 +33,7 @@ async def connect_to_mongo() -> bool:
     
     try:
         await _client.admin.command("ping")
-        logger.info("MongoDB connection successful")
+        logger.info("MongoDB connection successful database=%s", _database.name)
         
         hello = await _client.admin.command("hello")
         _supports_transactions = bool(hello.get("setName"))
