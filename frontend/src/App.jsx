@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { AuthProvider } from './context/AuthContext'
+import { useEffect, useState } from 'react'
+import { AuthProvider, useAuth } from './context/AuthContext'
 import ProtectedRoute from './components/ProtectedRoute'
 import AppShell from './components/layout/AppShell'
 
@@ -71,19 +72,33 @@ import SettingsPage from './pages/admin/SettingsPage'
 // Role constants
 import { ROLES, ALL_ROLES, ADMIN_ONLY, AGRI_ROLES, COMMERCE_ROLES, TRANSPORT_ROLES } from './constants/roles'
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 30_000,
-      retry: 2,
-      refetchOnWindowFocus: false,
+// A separate QueryClient namespaces every query and mutation, including legacy
+// keys. A late callback can only reach the discarded client's cache.
+function SessionWorkspace() {
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 30_000,
+        retry: (count, error) => count < 2 && error?.code !== 'ERR_CANCELED' && ![401, 403].includes(error?.response?.status),
+        refetchOnWindowFocus: false,
+      },
+      mutations: { retry: false, networkMode: 'always' },
     },
-  },
-})
+  }))
+  useEffect(() => () => {
+    void client.cancelQueries()
+    client.clear()
+  }, [client])
+  return <QueryClientProvider client={client}><AppShell /></QueryClientProvider>
+}
+
+function Workspace() {
+  const { sessionId } = useAuth()
+  return <SessionWorkspace key={sessionId} />
+}
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
           <Routes>
@@ -97,7 +112,7 @@ export default function App() {
             <Route
               element={
                 <ProtectedRoute>
-                  <AppShell />
+                  <Workspace />
                 </ProtectedRoute>
               }
             >
@@ -321,6 +336,5 @@ export default function App() {
           </Routes>
         </BrowserRouter>
       </AuthProvider>
-    </QueryClientProvider>
   )
 }

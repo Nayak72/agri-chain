@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import Literal, Optional, List
 from bson import ObjectId
 from fastapi import APIRouter, Depends, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -11,6 +11,7 @@ from app.core.permissions import get_current_admin_user
 from app.db.mongodb import get_database
 from app.db.unit_of_work import run_in_txn
 from app.schemas.validators import escape_search, normalize_phone, validate_patch_payload
+from app.services.auth_service import revoke_user_sessions
 from app.services.ledger_service import append_ledger_block
 
 router = APIRouter()
@@ -20,6 +21,7 @@ class UserUpdate(BaseModel):
     full_name: Optional[str] = Field(None)
     phone: Optional[str] = Field(None)
     is_active: Optional[bool] = None
+    is_approved: Optional[Literal[False]] = None  # Granting approval uses the audited /approve action.
     role: Optional[UserRole] = None
     reason: str = Field(..., min_length=1, max_length=500)
     model_config = ConfigDict(extra="forbid")
@@ -160,7 +162,9 @@ async def update_user(
             for collection, query in resource_checks:
                 if await collection.find_one(query, {"_id": 1}, session=session):
                     raise ConflictError("Reassign or close the user's operational resources before changing their role")
-        if update_data.get("is_active") is False and (user_id == current_user["sub"] or target_role == UserRole.ADMIN):
+        disabled = update_data.get("is_active") is False
+        unapproved = update_data.get("is_approved") is False
+        if (disabled or unapproved) and (str(target["_id"]) == current_user["sub"] or target_role == UserRole.ADMIN):
             raise ForbiddenError("Administrator accounts cannot be deactivated through this operation")
 
         merged_name = update_data.get("full_name", target.get("full_name"))
@@ -172,12 +176,15 @@ async def update_user(
 
         update_ops: dict = {"$set": {**after, "updated_at": now}}
         # Account-wide revocation on suspension or role change
-        if role_changed or update_data.get("is_active") is False:
+        if role_changed or disabled or unapproved:
             update_ops["$inc"] = {"token_version": 1}
 
         result = await db.users.update_one({"_id": target["_id"]}, update_ops, session=session)
         if result.matched_count != 1:
             raise NotFoundError("User", user_id)
+        if "$inc" in update_ops:
+            cause = "disabled" if disabled else "approval_revoked" if unapproved else "role_changed"
+            await revoke_user_sessions(db, str(target["_id"]), target.get("token_version", 0), cause, session=session)
         audit = {
             "user_id": user_id,
             "actor_id": current_user["sub"],

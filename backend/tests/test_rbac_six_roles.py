@@ -9,18 +9,17 @@ Verifies:
 
 import pytest
 from bson import ObjectId
-from app.core.constants import UserRole, DeliveryStatus, ShipmentStatus, InspectionResult, QualityGrade
+from app.core.constants import UserRole
 from app.core.exceptions import ForbiddenError, ValidationError
 from app.api.v1.endpoints.auth import register, UserRegister
 from app.api.v1.endpoints.shipments import create_shipment, ShipmentCreate
 from app.api.v1.endpoints.delivery import confirm_delivery, ConfirmDeliveryRequest
-from app.api.v1.endpoints.inventory import create_warehouse_receipt, WarehouseReceiptCreate
 from unittest.mock import AsyncMock, MagicMock
-from datetime import datetime, timezone
 
 
 def _create_mock_db():
     mock_db = MagicMock()
+    mock_db.auth_sessions.insert_one = AsyncMock()
     mock_db.users.find_one = AsyncMock(return_value=None)
     mock_db.users.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
     mock_db.ledger_blocks.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
@@ -62,6 +61,8 @@ class TestRegistrationApprovalPolicy:
 
         response = await register(user_data=user_data, db=mock_db)
         assert response.access_token is not None
+        mock_db.auth_sessions.insert_one.assert_awaited_once()
+        assert mock_db.auth_sessions.insert_one.await_args.args[0]["session_id"] == response.session_id
         assert response.user["is_approved"] is True
         assert response.user["role"] == UserRole.FARMER
 
@@ -79,6 +80,8 @@ class TestRegistrationApprovalPolicy:
 
         response = await register(user_data=user_data, db=mock_db)
         assert response.access_token is not None
+        mock_db.auth_sessions.insert_one.assert_awaited_once()
+        assert mock_db.auth_sessions.insert_one.await_args.args[0]["session_id"] == response.session_id
         assert response.user["is_approved"] is True
         assert response.user["role"] == UserRole.BUYER
 
@@ -95,6 +98,7 @@ class TestRegistrationApprovalPolicy:
         )
 
         response = await register(user_data=user_data, db=mock_db)
+        mock_db.auth_sessions.insert_one.assert_not_awaited()
         assert isinstance(response, dict)
         assert response["status"] == "PENDING_APPROVAL"
         assert response["user"]["role"] == UserRole.TRANSPORTER
@@ -112,6 +116,7 @@ class TestRegistrationApprovalPolicy:
         )
 
         response = await register(user_data=user_data, db=mock_db)
+        mock_db.auth_sessions.insert_one.assert_not_awaited()
         assert isinstance(response, dict)
         assert response["status"] == "PENDING_APPROVAL"
         assert response["user"]["role"] == UserRole.WAREHOUSE_MANAGER
@@ -129,6 +134,7 @@ class TestRegistrationApprovalPolicy:
         )
 
         response = await register(user_data=user_data, db=mock_db)
+        mock_db.auth_sessions.insert_one.assert_not_awaited()
         assert isinstance(response, dict)
         assert response["status"] == "PENDING_APPROVAL"
         assert response["user"]["role"] == UserRole.DRIVER

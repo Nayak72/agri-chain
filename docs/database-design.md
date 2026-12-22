@@ -4,7 +4,8 @@ MongoDB collections are separated by domain and linked with string forms of docu
 
 | Collection | Key fields and invariant |
 | --- | --- |
-| `users` | Email, bcrypt password hash, role, approval and active flags. No refresh-token collection. |
+| `users` | Email, bcrypt password hash, role, approval and active flags, account token version. |
+| `auth_sessions` | Unique selector, immutable user ID, credential digest, activity, deadlines and revocation. [Session lifecycle](authentication.md) |
 | `produce_batches` | Farmer, farm, produce type, initial quantity, shelf-life end, status. No duplicated stock balance. |
 | `warehouse_receipts` | One receipt per batch; `received_weight_kg = accepted_weight_kg + damaged_weight_kg + rejected_weight_kg` within 0.01 kg. |
 | `inventory_items` | One item for the receipt with `accepted_kg` and `available_kg`; `0 ≤ available_kg ≤ accepted_kg`. |

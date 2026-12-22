@@ -9,7 +9,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from app.api.v1.endpoints import inventory, purchase_orders, sensors, batches
-from app.core.exceptions import ConflictError, ForbiddenError, InsufficientStockError
+from app.core.exceptions import ConflictError, ForbiddenError, InsufficientStockError, ValidationError
 from app.db import unit_of_work
 from app.services.ledger_service import verify_ledger_integrity
 from scripts.reconcile import reconcile
@@ -876,7 +876,10 @@ async def test_replica_concurrent_receipt_after_manager_reassignment_and_cold_zo
     farmer, mgr_a, _buyer, wh, batch = await stock_fixture(db)
     mgr_b_oid = ObjectId()
     await db.users.insert_one({"_id": mgr_b_oid, "email": "mgrb@test", "role": "WAREHOUSE_MANAGER", "is_active": True, "is_approved": True})
-    await db.warehouses.update_one({"_id": wh}, {"$set": {"temperature_range_min": 2.0, "temperature_range_max": 6.0}})
+    await db.warehouses.update_one({"_id": wh}, {"$set": {
+        "has_refrigeration": True, "cold_storage_capacity_kg": 1000,
+        "temperature_range_min": 2.0, "temperature_range_max": 6.0,
+    }})
     bad_req = inv_ep.WarehouseReceiptCreate(
         warehouse_id=str(wh),
         batch_id=str(batch),
@@ -900,7 +903,11 @@ async def test_replica_concurrent_receipt_after_manager_reassignment_and_cold_zo
 async def test_replica_two_scope_revocation_and_multi_session_alert_provenance(db):
     from app.api.v1.endpoints.auth import forget_session, logout_everywhere
     from app.core.permissions import validate_token_user_session
-    from app.core.security import create_token_pair
+    from types import SimpleNamespace
+    from app.core.exceptions import UnauthorizedError
+    from app.core.security import decode_token
+    from app.api.v1.endpoints.auth import _issue_access
+    from app.services.auth_service import create_session
 
     uid = str(ObjectId())
     await db.users.insert_one({
@@ -911,15 +918,18 @@ async def test_replica_two_scope_revocation_and_multi_session_alert_provenance(d
         "is_approved": True,
         "token_version": 0,
     })
-    t1 = create_token_pair(uid, "rev@test", "DRIVER", token_version=0)["access_token"]
-    t2 = create_token_pair(uid, "rev@test", "DRIVER", token_version=0)["access_token"]
+    user = await db.users.find_one({"_id": ObjectId(uid)})
+    first, _ = await create_session(db, user)
+    second, _ = await create_session(db, user)
+    t1 = _issue_access(first, user).access_token
+    t2 = _issue_access(second, user).access_token
     req_out = SimpleNamespace(headers={"Authorization": f"Bearer {t1}", "origin": "http://localhost:3000"}, cookies={}, url=SimpleNamespace(scheme="http"))
     resp = SimpleNamespace(headers={}, delete_cookie=lambda *a, **kw: None)
-    await forget_session(req_out, resp, db)
+    await forget_session(first["session_id"], req_out, resp, db)
     with pytest.raises(UnauthorizedError):
         await validate_token_user_session(db, t1)
     assert (await validate_token_user_session(db, t2))[0]["sub"] == uid
-    await logout_everywhere(req_out, resp, {"sub": uid}, db)
+    await logout_everywhere(req_out, resp, decode_token(t2), db)
     with pytest.raises(UnauthorizedError):
         await validate_token_user_session(db, t2)
 
@@ -932,6 +942,137 @@ async def test_replica_two_scope_revocation_and_multi_session_alert_provenance(d
     s2 = await sensors.start_simulation(sid, sensors.SimulationStart(scenario="TEMP_EXCURSION"), driver, db)
     for step in range(4):
         await sensors.next_reading_endpoint(sid, sensors.ReadingRequest(session_id=s2["simulation_id"], operation_id=f"s2-{step}"), driver, db)
-    res_s1 = await sensors.get_sensor_alerts(sid, simulation_id=s1["simulation_id"], current_user=driver, db=db)
+    res_s1 = await sensors.get_sensor_alerts(sid, page=1, page_size=20, simulation_id=s1["simulation_id"], current_user=driver, db=db)
     assert len(res_s1) >= 1 and s2["simulation_id"] in res_s1[0].session_ids
 
+
+
+async def test_real_cookie_isolation_activity_and_account_revocation(db, monkeypatch):
+    from datetime import datetime, timezone
+    import hashlib
+    import httpx
+    from app.core.config import get_settings
+    from app.core.security import create_access_token, decode_token
+    from app.db.indexes import create_indexes
+    from app.db.mongodb import get_database
+    from app.main import app
+
+    await create_indexes(db)
+    indexes = await db.auth_sessions.index_information()
+    assert indexes["session_id_1"]["unique"]
+    assert indexes["expires_at_1"]["expireAfterSeconds"] == 0
+    monkeypatch.setitem(app.dependency_overrides, get_database, lambda: db)
+    origin = get_settings().cors_origins[0]
+    headers = {"origin": origin, "X-AgriChain-Session": "1"}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://test/api/v1/auth/", headers=headers) as client:
+        credentials = {"email": "buyer@example.com", "password": "user-pass"}
+        buyer = await client.post("register", json={**credentials, "full_name": "Buyer Test", "role": "BUYER"})
+        assert buyer.status_code == 200
+        a = buyer.json()
+        b = (await client.post("login", json=credentials)).json()
+        farmer = (await client.post("register", json={
+            **credentials, "full_name": "Farmer Test", "email": "farmer@example.com",
+        })).json()
+        assert len({x["session_id"] for x in (a, b, farmer)}) == 3
+        assert (await client.post("login", json={**credentials, "password": "wrong"})).status_code == 401
+        assert (await client.post("register", json={**credentials, "full_name": "Buyer Test"})).status_code == 409
+        assert await db.auth_sessions.count_documents({}) == 3
+        sid = a["session_id"]
+        path = f"sessions/{sid}"
+        cookie = f"agri_sid_{sid}"
+        secret = buyer.cookies[cookie]
+        assert secret not in buyer.text
+        flags = next(c for c in buyer.headers.get_list("set-cookie") if c.startswith(cookie))
+        assert all(flag in flags for flag in ("HttpOnly", "Secure", "SameSite=strict", f"Path=/api/v1/auth/{path}"))
+        assert "Domain=" not in flags and "agri_session=" in buyer.headers["set-cookie"]
+        record = await db.auth_sessions.find_one({"session_id": sid})
+        assert record["session_secret_hash"] == hashlib.sha256(secret.encode()).hexdigest()
+        assert secret not in str(record) and a["access_token"] not in str(record)
+
+        def bearer(data):
+            return {"Authorization": "Bearer " + data["access_token"]}
+
+        async def me(data):
+            return (await client.get("me", headers=bearer(data))).status_code
+
+        for attempt in ({"Origin": "https://evil.example"}, {"X-AgriChain-Session": ""}, {"Origin": ""}):
+            assert (await client.post(path + "/restore", headers=attempt)).status_code == 403
+            assert (await client.delete(path, headers=attempt)).status_code == 403
+        async with httpx.AsyncClient(transport=transport, base_url=client.base_url, headers=headers) as empty:
+            assert (await empty.post(path + "/restore")).status_code == 401
+            assert (await empty.post(path + "/restore", headers={"cookie": cookie + "=" + client.cookies["agri_sid_" + b["session_id"]]})).status_code == 401
+            assert (await empty.delete(path, headers=bearer(b))).status_code == 401
+        forged = decode_token(a["access_token"])
+        forged["sid"] = farmer["session_id"]
+        assert await me({"access_token": create_access_token(forged)}) == 401
+        forged.pop("sid")
+        assert await me({"access_token": create_access_token(forged)}) == 401
+
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        await db.auth_sessions.update_one({"session_id": sid}, {"$set": {
+            "last_activity_at": now - timedelta(minutes=3), "idle_expires_at": now + timedelta(minutes=1),
+            "expires_at": now + timedelta(minutes=1), "absolute_expires_at": now + timedelta(minutes=5),
+        }})
+        before = await db.auth_sessions.find_one({"session_id": sid})
+        results = await asyncio.gather(*(client.post(path + "/" + action) for action in ("restore", "refresh", "refresh")))
+        for result in results:
+            assert result.status_code == 200 and result.json()["user"]["id"] == a["user"]["id"]
+            assert result.headers["cache-control"] == "no-store"
+        assert (await db.auth_sessions.find_one({"session_id": sid}))["expires_at"] == before["expires_at"]
+        assert (await client.post("activity", headers=bearer(a))).status_code == 200
+        updated = await db.auth_sessions.find_one({"session_id": sid})
+        assert updated["expires_at"] == updated["idle_expires_at"] == before["absolute_expires_at"]
+        assert (await client.delete(path)).status_code == 200
+        assert await me(a) == await me(results[0].json()) == 401
+        assert await me(b) == await me(farmer) == 200
+        assert (await client.post(path + "/restore", headers={"cookie": cookie + "=" + secret})).status_code == 401
+        c = (await client.post("login", json=credentials)).json()
+        assert (await client.post("logout-everywhere", headers=bearer(b))).status_code == 200
+        assert await me(b) == await me(c) == 401
+        assert await me(farmer) == 200
+        uid = ObjectId(farmer["user"]["id"])
+        refresh = f"sessions/{farmer['session_id']}/refresh"
+        for field in ("is_active", "is_approved"):
+            await db.users.update_one({"_id": uid}, {"$set": {field: False}})
+            assert (await client.post(refresh)).status_code == 403
+            assert await me(farmer) == 403
+            await db.users.update_one({"_id": uid}, {"$set": {field: True}})
+        for field in ("absolute_expires_at", "idle_expires_at"):
+            query = {"session_id": farmer["session_id"]}
+            await db.auth_sessions.update_one(query, {"$set": {field: now - timedelta(minutes=1)}})
+            assert (await client.post(refresh)).json()["error"]["code"] == "SESSION_EXPIRED"
+            assert await me(farmer) == 401
+            await db.auth_sessions.update_one(query, {"$set": {field: now + timedelta(minutes=10)}})
+
+
+async def test_administrative_revocation_survives_reactivation(db):
+    from app.api.v1.endpoints import users
+    from app.api.v1.endpoints.auth import _issue_access
+    from app.core.exceptions import AccountDisabledError, AccountPendingApprovalError, UnauthorizedError
+    from app.core.permissions import validate_token_user_session
+    from app.services.auth_service import create_session, renew_session
+
+    admin = {"sub": str(ObjectId()), "role": "ADMIN"}
+    farmer = {"_id": ObjectId(), "full_name": "Test Farmer", "role": "FARMER", "is_approved": True}
+    buyer = {"_id": ObjectId(), "full_name": "Test Buyer", "role": "BUYER"}
+    await db.users.insert_many([farmer, buyer])
+    buyer_session, _ = await create_session(db, buyer)
+    buyer_token = _issue_access(buyer_session, buyer).access_token
+    uid = str(farmer["_id"])
+    for field, error in (("is_active", AccountDisabledError), ("is_approved", AccountPendingApprovalError)):
+        farmer = await db.users.find_one({"_id": farmer["_id"]})
+        record, secret = await create_session(db, farmer)
+        token = _issue_access(record, farmer).access_token
+        await users.update_user(uid, users.UserUpdate(**{field: False}, reason="Account review"), admin, db)
+        with pytest.raises(error):
+            await renew_session(db, record["session_id"], secret)
+        if field == "is_active":
+            await users.update_user(uid, users.UserUpdate(is_active=True, reason="Restored"), admin, db)
+        else:
+            await users.approve_user(uid, admin, db)
+        with pytest.raises(UnauthorizedError):
+            await validate_token_user_session(db, token)
+        with pytest.raises(UnauthorizedError):
+            await renew_session(db, record["session_id"], secret)
+        assert (await validate_token_user_session(db, buyer_token))[0]["role"] == "BUYER"

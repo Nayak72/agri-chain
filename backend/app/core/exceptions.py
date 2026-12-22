@@ -39,8 +39,8 @@ class ValidationError(AgriChainException):
 
 class UnauthorizedError(AgriChainException):
     code = "UNAUTHORIZED"
-    def __init__(self, message: str = "Unauthorized"):
-        super().__init__(message, 401)
+    def __init__(self, message: str = "Unauthorized", *, code: str = "UNAUTHORIZED"):
+        super().__init__(message, 401, code=code)
 
 
 class ForbiddenError(AgriChainException):
@@ -162,9 +162,14 @@ async def duplicate_key_exception_handler(request: Request, exc: DuplicateKeyErr
 
 async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
-    logger.exception("Unhandled exception (%s, request_id=%s)", type(exc).__name__, request_id)
+    if request.url.path.startswith("/api/v1/auth/"):
+        # DB/driver exception strings may contain submitted values.
+        logger.error("Authentication service failure (%s, request_id=%s)", type(exc).__name__, request_id)
+    else:
+        logger.exception("Unhandled exception (%s, request_id=%s)", type(exc).__name__, request_id)
     return JSONResponse(
         status_code=500,
+        headers={"Cache-Control": "no-store"},
         content={"error": {"code": "INTERNAL_SERVER_ERROR", "message": "Internal server error", "details": {},
                             "field_errors": [], "request_id": request_id}}
     )

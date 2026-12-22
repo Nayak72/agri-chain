@@ -169,7 +169,6 @@ export default function FreightBookingCreatePage() {
       queryClient.invalidateQueries()
       navigate(`/freight-bookings/${newKey}`)
     } catch (err) {
-      console.error('Freight booking creation error:', err)
       setError(formatApiErrorMessage(err, 'Failed to create freight booking.'))
     } finally {
       setLoading(false)

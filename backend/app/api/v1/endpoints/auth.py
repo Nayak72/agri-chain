@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import inspect
 import time
 from typing import Annotated, Optional, Union
-from urllib.parse import urlsplit
+
 from bson import ObjectId
 from fastapi import APIRouter, Depends, Request, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -22,13 +22,14 @@ from app.core.exceptions import (
     ValidationError,
 )
 from app.core.permissions import ROLE_PERMISSIONS, Role, get_current_user, validate_token_user_session
-from app.core.security import create_token_pair, decode_token, get_password_hash, verify_password
+from app.core.security import create_access_token, get_password_hash, verify_password
 from app.db.mongodb import get_database
+from app.schemas.auth import TokenResponse
+from app.services import auth_service as sessions
 from app.schemas.validators import clean_schema_str, normalize_email, normalize_phone, validate_password_policy
 
 router = APIRouter()
-SESSION_COOKIE_NAME = "agri_session"
-SESSION_COOKIE_PATH = "/api/v1/auth/session"
+SESSION_PATH = "/api/v1/auth/sessions"
 
 _MEMORY_RATE_LIMIT_MAX_KEYS = 4096
 _memory_rate_limits: OrderedDict[str, tuple[int, float]] = OrderedDict()
@@ -171,7 +172,8 @@ async def _consume_rate_limit(
     if inspect.isawaitable(update_res):
         await update_res
     if enforce:
-        await _check_rate_limit(db, key, max_attempts, window_seconds)
+        # Check after consuming the current request, which is allowed up to the limit.
+        await _check_rate_limit(db, key, max_attempts + 1, window_seconds)
 
 
 async def _clear_rate_limit(db: AsyncIOMotorDatabase | None, key: str) -> None:
@@ -190,48 +192,21 @@ def _cookie_is_secure(request: Request) -> bool:
     return request.url.scheme == "https" or proto == "https"
 
 
-def _set_session_cookie(request: Request, response: Response, token: str) -> None:
-    response.set_cookie(
-        SESSION_COOKIE_NAME,
-        token,
-        httponly=True,
-        secure=_cookie_is_secure(request),
-        samesite="strict",
-        path=SESSION_COOKIE_PATH,
-    )
-
-
-def _delete_session_cookie(request: Request, response: Response) -> None:
-    response.delete_cookie(
-        SESSION_COOKIE_NAME,
-        path=SESSION_COOKIE_PATH,
-        httponly=True,
-        secure=_cookie_is_secure(request),
-        samesite="strict",
-    )
-
-
-def _assert_trusted_origin(request: Request) -> None:
+def _assert_trusted_origin(request: Request, *, cookie_auth: bool = False) -> None:
     origin = request.headers.get("origin")
-    referer = request.headers.get("referer")
-    candidate = origin or referer
-    if not candidate:
-        return
-    parsed = urlsplit(candidate)
-    if not parsed.scheme or not parsed.netloc:
-        raise ForbiddenError("Invalid request origin")
-    origin_value = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
-    settings = get_settings()
-    allowed = {o.rstrip("/").lower() for o in settings.cors_origins if o}
-    req_origin = f"{request.url.scheme.lower()}://{request.url.netloc.lower()}" if request.url.netloc else ""
-    if req_origin:
-        allowed.add(req_origin)
-    host = request.headers.get("host", "").strip().lower()
-    if host:
-        allowed.add(f"http://{host}")
-        allowed.add(f"https://{host}")
-    if origin_value not in allowed:
+    allowed = get_settings().cors_origins
+    if origin is not None and origin.lower() not in allowed:
         raise ForbiddenError("Cross-origin session request rejected")
+    if cookie_auth and (not origin or request.headers.get("x-agrichain-session") != "1"):
+        raise ForbiddenError("Session request requires a trusted origin and session header")
+
+
+def _cookie_options(request: Request, sid: str) -> dict:
+    return dict(path=f"{SESSION_PATH}/{sid}", httponly=True, samesite="strict", secure=_cookie_is_secure(request))
+
+
+def _delete_session_cookie(request: Request, response: Response, sid: str):
+    response.delete_cookie(f"agri_sid_{sid}", **_cookie_options(request, sid))
 
 
 class UserRegister(BaseModel):
@@ -280,12 +255,6 @@ class PasswordChangeRequest(BaseModel):
         return validate_password_policy(v, enforce_min_length=True, schema_mode=True)
 
 
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user: dict
-
-
 class RegistrationPendingResponse(BaseModel):
     status: str = "PENDING_APPROVAL"
     user: dict
@@ -324,6 +293,36 @@ def _user_payload(user: dict) -> dict:
     }
 
 
+def _issue_access(record: dict, user: dict) -> TokenResponse:
+    settings = get_settings()
+    payload = _user_payload(user)
+    token = create_access_token({
+        "sub": record["user_id"], "sid": record["session_id"], "role": payload["role"],
+        "email": payload["email"], "tv": record["token_version"],
+    })
+    remaining = sessions.utc(record["expires_at"]) - datetime.now(timezone.utc)
+    return TokenResponse(
+        access_token=token, user=payload, session_id=record["session_id"],
+        expires_in=settings.jwt_access_token_expire_minutes * 60,
+        session_expires_in=max(1, int(remaining.total_seconds())),
+        renew_before_seconds=settings.auth_session_renewal_threshold_seconds,
+        activity_interval_seconds=settings.auth_session_activity_update_interval_seconds,
+    )
+
+
+async def _start_session(db, user: dict, request: Request, response: Response):
+    record, secret = await sessions.create_session(db, user, request.headers.get("user-agent", "") if request else "")
+    sid = record["session_id"]
+    if response is not None:
+        response.delete_cookie("agri_session", path="/api/v1/auth/session", httponly=True,
+                               secure=_cookie_is_secure(request), samesite="strict")
+        response.set_cookie(
+            f"agri_sid_{sid}", secret, expires=record["absolute_expires_at"],
+            **_cookie_options(request, sid),
+        )
+    return _issue_access(record, user)
+
+
 @router.post("/register", response_model=Union[TokenResponse, RegistrationPendingResponse])
 async def register(
     user_data: UserRegister,
@@ -333,6 +332,8 @@ async def register(
 ):
     if response is not None:
         response.headers["Cache-Control"] = "no-store"
+    if request is not None:
+        _assert_trusted_origin(request)
     settings = get_settings()
     client_ip = _extract_client_ip(request)
     reg_key = f"register:{client_ip}"
@@ -386,8 +387,7 @@ async def register(
             "user": _user_payload(user_doc),
         }
 
-    tokens = create_token_pair(str(result.inserted_id), clean_email, user_doc["role"], token_version=0)
-    return TokenResponse(**tokens, user=_user_payload(user_doc))
+    return await _start_session(db, user_doc, request, response)
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -399,6 +399,8 @@ async def login(
 ):
     if response is not None:
         response.headers["Cache-Control"] = "no-store"
+    if request is not None:
+        _assert_trusted_origin(request)
     settings = get_settings()
     clean_email = normalize_email(credentials.email)
     client_ip = _extract_client_ip(request)
@@ -439,19 +441,12 @@ async def login(
         raise AccountPendingApprovalError()
 
     await _clear_rate_limit(db, rate_key)
-    tokens = create_token_pair(
-        str(user["_id"]),
-        user["email"],
-        user["role"],
-        token_version=user.get("token_version", 0),
-    )
-
     await db.users.update_one(
         {"_id": user["_id"]},
         {"$set": {"last_login": datetime.now(timezone.utc)}},
     )
 
-    return TokenResponse(**tokens, user=_user_payload(user))
+    return await _start_session(db, user, request, response)
 
 
 @router.get("/me", response_model=UserResponse)
@@ -471,86 +466,58 @@ async def get_current_user_info(
     return UserResponse(**_user_payload(user))
 
 
-@router.post("/session")
-async def remember_session(
-    request: Request,
-    response: Response,
-    current_user: dict = Depends(get_current_user),
+@router.post("/sessions/{session_id}/restore", response_model=TokenResponse)
+@router.post("/sessions/{session_id}/refresh", response_model=TokenResponse)
+async def renew_session(
+    session_id: str, request: Request, db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    response.headers["Cache-Control"] = "no-store"
-    _assert_trusted_origin(request)
-    token = request.headers["Authorization"].split(" ", 1)[1]
-    _set_session_cookie(request, response, token)
-    return {"saved": True}
+    _assert_trusted_origin(request, cookie_auth=True)
+    await _consume_rate_limit(db, f"renew:{_extract_client_ip(request)}", 240, 60)
+    secret = request.cookies.get(f"agri_sid_{session_id}")
+    record, user = await sessions.renew_session(db, session_id, secret)
+    return _issue_access(record, user)
 
 
-@router.get("/session")
-async def restore_session(
-    request: Request,
-    response: Response,
-    db: AsyncIOMotorDatabase = Depends(get_database),
-):
-    response.headers["Cache-Control"] = "no-store"
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    if not token:
-        return {"access_token": None}
-    try:
-        await validate_token_user_session(db, token)
-    except (AccountDisabledError, AccountPendingApprovalError):
-        _delete_session_cookie(request, response)
-        raise
-    except Exception:
-        _delete_session_cookie(request, response)
-        return {"access_token": None}
-    return {"access_token": token}
+@router.post("/activity")
+async def activity(current_user: dict = Depends(get_current_user), db: AsyncIOMotorDatabase = Depends(get_database)):
+    await sessions.record_activity(db, current_user)
+    return {"ok": True}
 
 
-@router.delete("/session")
+@router.delete("/sessions/{session_id}")
 async def forget_session(
-    request: Request,
-    response: Response,
+    session_id: str, request: Request, response: Response,
     db: AsyncIOMotorDatabase = Depends(get_database),
 ):
-    response.headers["Cache-Control"] = "no-store"
-    auth_header = request.headers.get("Authorization", "")
-    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
-    token = None
-    if auth_header.lower().startswith("bearer "):
-        token = auth_header.split(" ", 1)[1].strip()
-    elif cookie_token:
-        _assert_trusted_origin(request)
-        token = cookie_token
-
-    if token:
-        try:
-            claims, _ = await validate_token_user_session(db, token)
-            jti = claims.get("jti")
-            exp = claims.get("exp")
-            sub = claims.get("sub")
-            if jti and sub:
-                expires_at = (
-                    datetime.fromtimestamp(exp, tz=timezone.utc)
-                    if isinstance(exp, (int, float))
-                    else datetime.now(timezone.utc) + timedelta(minutes=get_settings().jwt_access_token_expire_minutes)
-                )
-                await db.revoked_sessions.update_one(
-                    {"jti": jti},
-                    {
-                        "$setOnInsert": {
-                            "jti": jti,
-                            "user_id": str(sub),
-                            "expires_at": expires_at,
-                            "revoked_at": datetime.now(timezone.utc),
-                        }
-                    },
-                    upsert=True,
-                )
-        except Exception:
-            # Invalid, expired, or already-revoked tokens must never bump token_version or leak errors.
-            pass
-
-    _delete_session_cookie(request, response)
+    if not sessions.valid_selector(session_id):
+        raise sessions.invalid_session()
+    secret = request.cookies.get(f"agri_sid_{session_id}")
+    _assert_trusted_origin(request, cookie_auth=bool(secret))
+    if secret:
+        record = await sessions.credential_session(db, session_id, secret)
+        user_id = record["user_id"]
+    else:
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer":
+            raise sessions.invalid_session()
+        claims, _ = await validate_token_user_session(db, token)
+        if claims["sid"] != session_id:
+            raise sessions.invalid_session()
+        user_id = claims["sub"]
+    await db.auth_sessions.update_one(
+        {"session_id": session_id, "user_id": user_id, "revoked_at": None},
+        {"$set": {"revoked_at": datetime.now(timezone.utc), "revoked_reason": "logout"}},
+    )
+    _delete_session_cookie(request, response, session_id)
     return {"saved": False}
+
+
+def _versioned_user(current_user: dict) -> dict:
+    # Compare-and-set protects a newer login if an old global logout arrives late.
+    return {
+        "_id": ObjectId(current_user["sub"]),
+        "$expr": {"$eq": [{"$ifNull": ["$token_version", 0]}, current_user["tv"]]},
+    }
 
 
 @router.post("/logout-everywhere")
@@ -565,12 +532,13 @@ async def logout_everywhere(
     if not ObjectId.is_valid(current_user["sub"]):
         raise UnauthorizedError("Invalid user token subject")
     result = await db.users.update_one(
-        {"_id": ObjectId(current_user["sub"])},
+        _versioned_user(current_user),
         {"$inc": {"token_version": 1}, "$set": {"updated_at": datetime.now(timezone.utc)}},
     )
     if not result.matched_count:
-        raise UnauthorizedError("User not found")
-    _delete_session_cookie(request, response)
+        raise sessions.invalid_session()
+    await sessions.revoke_user_sessions(db, current_user["sub"], current_user["tv"], "logout_everywhere")
+    _delete_session_cookie(request, response, current_user["sid"])
     return {"revoked_all": True}
 
 
@@ -589,14 +557,17 @@ async def change_password(
     if not user:
         raise UnauthorizedError("User not found")
     if not await _verify_password_bounded(payload.current_password, user.get("password_hash", "")):
-        raise UnauthorizedError("Current password is incorrect")
+        raise UnauthorizedError("Current password is incorrect", code="INCORRECT_PASSWORD")
     new_hash = await _hash_password_bounded(payload.new_password)
-    await db.users.update_one(
-        {"_id": user["_id"]},
+    result = await db.users.update_one(
+        {**_versioned_user(current_user), "password_hash": user["password_hash"]},
         {
             "$set": {"password_hash": new_hash, "updated_at": datetime.now(timezone.utc)},
             "$inc": {"token_version": 1},
         },
     )
-    _delete_session_cookie(request, response)
+    if not result.matched_count:
+        raise sessions.invalid_session()
+    await sessions.revoke_user_sessions(db, current_user["sub"], current_user["tv"], "password_changed")
+    _delete_session_cookie(request, response, current_user["sid"])
     return {"changed": True, "sessions_revoked": True}

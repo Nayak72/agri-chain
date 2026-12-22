@@ -16,6 +16,7 @@ async def create_admin(email: str, password: str) -> None:
         {"email": email},
         {"$set": {"password_hash": get_password_hash(password), "role": "ADMIN",
                   "is_active": True, "is_approved": True, "updated_at": now},
+         "$inc": {"token_version": 1},
          "$setOnInsert": {"email": email, "full_name": "AgriChain Administrator", "phone": None, "created_at": now}},
         upsert=True,
     )

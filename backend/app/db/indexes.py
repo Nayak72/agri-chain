@@ -230,6 +230,12 @@ async def create_indexes(db: AsyncIOMotorDatabase) -> None:
     # Auth rate limits & two-scope session revocation
     await _create_index_safe(db.auth_rate_limits, "key", unique=True)
     await _create_index_safe(db.auth_rate_limits, "expires_at", expireAfterSeconds=0)
+    # Fail startup on conflicting session constraints.
+    await db.auth_sessions.create_index("session_id", unique=True)
+    await db.auth_sessions.create_index("user_id")
+    await db.auth_sessions.create_index([("user_id", 1), ("revoked_at", 1), ("token_version", 1)])
+    await db.auth_sessions.create_index("expires_at", expireAfterSeconds=0)
+
     await _create_index_safe(db.revoked_sessions, "jti", unique=True)
     await _create_index_safe(db.revoked_sessions, "user_id")
     await _create_index_safe(db.revoked_sessions, "expires_at", expireAfterSeconds=0)

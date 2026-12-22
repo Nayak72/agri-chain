@@ -10,7 +10,7 @@
 |--------|-----------------|------------------------|
 | Framework | Next.js 14 SSR | React Router 6 SPA |
 | Language | TypeScript | JavaScript (JSX) |
-| Auth model | Server-side session | In-memory token + HttpOnly refresh cookie |
+| Auth model | Server-side session | In-memory JWT and session-specific HttpOnly credential |
 | Build tool | Webpack (Next) | Vite 5 (esbuild/Rollup) |
 | Routing | File-system routes | Declarative `<Routes>` |
 | API calls | Server components + fetch | TanStack Query + Axios client |
@@ -39,12 +39,7 @@ Browser
 
 ## Authentication Flow
 
-1. **Login**: `POST /api/v1/auth/login` → returns `{ access_token }` + sets `HttpOnly refresh_token` cookie
-2. **In-memory**: Access token stored in `tokenStore` (module-level variable, never localStorage)
-3. **Silent restore**: On app mount, `AuthProvider` calls `POST /api/v1/auth/refresh` with cookie → gets new access token
-4. **Proactive refresh**: Timer fires at 25-minute mark (before 30-min expiry) to refresh silently
-5. **Interceptor**: Axios 401 interceptor queues failing requests and refreshes token automatically
-6. **Logout**: `POST /api/v1/auth/logout` → clears server cookie + in-memory token
+Each tab selects a session through `sessionStorage`. Access tokens stay in memory. See the [current API, renewal and logout behavior](authentication.md).
 
 ---
 

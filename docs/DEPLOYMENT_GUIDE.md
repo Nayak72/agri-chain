@@ -169,8 +169,12 @@ If you prefer configuring via the Render Dashboard manually:
 | `DATABASE_NAME` | `agri_chain_demo` | Database name |
 | `JWT_SECRET_KEY` | *(Click "Generate" or enter a 32+ char random string)* | Production JWT signing secret |
 | `JWT_ALGORITHM` | `HS256` | Token algorithm |
-| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `480` | 8-hour token expiration |
-| `CORS_ORIGINS` | `https://YOUR-APP.vercel.app` | Vercel domain (or temporary `*` during first setup) |
+| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | In-memory access JWT |
+| `AUTH_SESSION_IDLE_TIMEOUT_MINUTES` | `120` | Maximum idle time |
+| `AUTH_SESSION_ABSOLUTE_TIMEOUT_HOURS` | `12` | Maximum session lifetime |
+| `AUTH_SESSION_RENEWAL_THRESHOLD_SECONDS` | `60` | Renew before JWT expiry |
+| `AUTH_SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS` | `60` | Minimum interval between activity writes |
+| `CORS_ORIGINS` | `https://YOUR-APP.vercel.app` | Exact trusted UI origin, including scheme |
 | `ALLOW_STANDALONE_DEV` | `false` | Strictly enforces replica set transactions |
 | `UPLOAD_DIRECTORY` | `uploads` | Local upload directory |
 | `LOG_LEVEL` | `INFO` | Standard logging |
@@ -180,6 +184,8 @@ If you prefer configuring via the Render Dashboard manually:
    `https://<YOUR-RENDER-HOST>.onrender.com`
 
 ---
+
+Before rollout, replace any 480-minute JWT override. Follow the [session migration and proxy checks](authentication.md). Keep the public API prefix at `/api/v1` and preserve `Origin`, `X-AgriChain-Session`, `Cookie` and every `Set-Cookie` header. Disable caching on the authentication routes.
 
 ## Part D — Vercel Frontend Deployment
 

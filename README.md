@@ -9,21 +9,27 @@ MongoDB must run as a replica set because business writes and ledger records com
 ```bash
 docker compose up -d mongodb
 cd backend
-pip install -r requirements-dev.txt
-uvicorn app.main:app --reload
+python -m pip install -r requirements-dev.txt
+export APP_ENV=development
+export MONGODB_URI='mongodb://localhost:27017/?replicaSet=rs0&directConnection=true'
+export DATABASE_NAME=agri_chain_demo_local
+export CORS_ORIGINS=http://localhost:5173,http://localhost:3000
+export JWT_ACCESS_TOKEN_EXPIRE_MINUTES=15
+python scripts/seed_demo.py
+python -m uvicorn app.main:app --reload
 ```
 
 In another shell:
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
 The API is at `http://localhost:8000/api/v1`, Swagger at `http://localhost:8000/docs`, and the Vite UI at `http://localhost:5173`.
 
-For a fresh demo database, run `python backend/scripts/seed_demo.py` from the repository root. The seed creates one account per role, a 2,000 kg Nashik tomato batch, a Bengaluru warehouse, and two refrigerated vehicles and drivers. The accounts use the role passwords shown on the login page (`Admin123!`, `Farmer123!`, `Warehouse123!`, `Transporter123!`, `Driver123!`, and `Buyer123!`). Their email addresses are `<role>@agrichain.com` (the named farmer, warehouse, transporter, driver, and buyer accounts use the `1` suffix). The second driver is a fleet record without a separate login.
+Use the seed step only with an isolated demo database. The seed creates one account per role, a 2,000 kg Nashik tomato batch, a Nashik warehouse, and two refrigerated vehicles and drivers. The accounts use the role passwords shown on the login page (`Admin123!`, `Farmer123!`, `Warehouse123!`, `Transporter123!`, `Driver123!`, and `Buyer123!`). Their email addresses are `<role>@agrichain.com` (the named farmer, warehouse, transporter, driver, and buyer accounts use the `1` suffix). The second driver is a fleet record without a separate login.
 
 ## Workflow
 
@@ -33,7 +39,11 @@ For a fresh demo database, run `python backend/scripts/seed_demo.py` from the re
 4. Loading, dispatch, transit, arrival, and out-for-delivery follow the reduced state machine. The assigned driver can append checkpoints only in transit. Delay is computed from actual and expected arrival timestamps.
 5. The buyer makes one confirm or reject decision. Confirmation records delivered, damaged, and missing quantities whose sum equals loaded weight. Either decision writes the report, finalizes the shipment and order, releases vehicle and driver, and appends a ledger block in one transaction.
 
-Access JWTs live in browser memory and expire after 480 minutes. Reloading the page requires another login. A 401 clears the token and returns the user to login. There are no refresh sessions or outbox workers.
+## Authentication
+
+Each independent tab can use its own account. A non-secret selector in sessionStorage identifies a server session backed by a session-specific HttpOnly credential. Access JWTs stay in memory and renew automatically. Defaults are 15 minutes per JWT, 2 hours idle and 12 hours absolute. Existing installations require one fresh login and must replace any 480-minute JWT override.
+
+See the [session API and migration guide](docs/authentication.md) for deployment settings, browser recovery, the isolated test commands and the six-tab demonstration.
 
 ## Verification
 
@@ -41,7 +51,7 @@ Access JWTs live in browser memory and expire after 480 minutes. Reloading the p
 cd backend
 pytest -q
 TEST_MONGODB_URI='mongodb://localhost:27017/?replicaSet=rs0&directConnection=true' pytest -q tests/test_replica_integration.py
-TEST_MONGODB_URI='mongodb://localhost:27017/?replicaSet=rs0&directConnection=true' python scripts/reconcile.py
+TEST_MONGODB_URI='mongodb://localhost:27017/?replicaSet=rs0&directConnection=true' TEST_DATABASE_NAME=agri_chain_demo_local python scripts/reconcile.py
 cd ../frontend
 npm test -- --run
 npm run build

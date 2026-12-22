@@ -33,7 +33,7 @@ const ROUTE_LABELS = {
 export function Topbar({ onOpenMobile }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const { user, logout } = useAuth()
+  const { user, logout, switchAccount, logoutEverywhere } = useAuth()
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [systemOnline, setSystemOnline] = useState(null) // null initially, then boolean
 
@@ -151,6 +151,32 @@ export function Topbar({ onOpenMobile }) {
               </span>
             </div>
 
+            <details className="relative text-xs text-forest">
+              <summary className="cursor-pointer">Account</summary>
+              <div className="absolute right-0 top-6 w-48 rounded-xl bg-white border border-border shadow-md p-2">
+                <button
+                  type="button"
+                  className="block w-full text-left p-2 hover:underline"
+                  onClick={() => {
+                    switchAccount()
+                    navigate('/login', { replace: true })
+                  }}
+                >
+                  Switch account
+                </button>
+                <button
+                  type="button"
+                  className="block w-full text-left p-2 hover:underline"
+                  disabled={isLoggingOut}
+                  onClick={async () => {
+                    setIsLoggingOut(true)
+                    try { await logoutEverywhere() } finally { setIsLoggingOut(false) }
+                  }}
+                >
+                  Sign out everywhere
+                </button>
+              </div>
+            </details>
             <button
               type="button"
               onClick={handleLogout}

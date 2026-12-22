@@ -125,7 +125,6 @@ export default function OrderCreatePage() {
       queryClient.invalidateQueries()
       navigate(`/purchase-orders/${newKey}`)
     } catch (err) {
-      console.error('Order creation error:', err)
       setError(formatApiErrorMessage(err, 'Failed to place purchase order.'))
     } finally {
       setLoading(false)

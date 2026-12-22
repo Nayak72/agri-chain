@@ -1,13 +1,14 @@
 from enum import Enum
-import inspect
-from typing import Set, List, Optional
+from datetime import datetime, timezone
+from pymongo.errors import PyMongoError
+from app.services.auth_service import valid_selector, validate_session, invalid_session
+from typing import Set, Optional
 from fastapi import Depends, HTTPException
-from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.core.security import decode_token
 from app.db.mongodb import get_database
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from app.core.exceptions import UnauthorizedError, ForbiddenError, AccountPendingApprovalError, AccountDisabledError
+from app.core.exceptions import UnauthorizedError, ForbiddenError
 
 security = HTTPBearer(auto_error=False)
 
@@ -157,51 +158,29 @@ def require_permission(permission: str):
     return permission_dependency
 
 
-async def validate_token_user_session(db: AsyncIOMotorDatabase, token: str) -> tuple[dict, Optional[dict]]:
-    """Validate JWT signature/expiry, active/approved user, token_version, and jti revocation."""
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access":
+async def validate_token_user_session(db: AsyncIOMotorDatabase, token: str) -> tuple[dict, dict]:
+    payload = decode_token(token, report_expiry=True)
+    if (not payload or payload.get("type") != "access" or not valid_selector(payload.get("sid"))
+            or not all(isinstance(payload.get(key), str) and payload[key] for key in ("jti", "role", "sub"))
+            or not all(type(payload.get(key)) is int for key in ("iat", "exp", "tv"))):
         raise UnauthorizedError("Invalid access token")
-
-    user_id = payload.get("sub")
-    if not user_id:
-        raise UnauthorizedError("Invalid token payload")
-
+    if payload["exp"] <= datetime.now(timezone.utc).timestamp():
+        raise UnauthorizedError("Access token expired", code="ACCESS_TOKEN_EXPIRED")
     if db is None:
-        return payload, None
-
+        raise HTTPException(status_code=503, detail="User service unavailable")
     try:
-        object_id = ObjectId(user_id)
-    except Exception as exc:
-        raise UnauthorizedError("Invalid token subject") from exc
-
-    try:
-        user = await db.users.find_one({"_id": object_id})
-        jti = payload.get("jti")
-        revoked = None
-        if jti:
-            revoked_res = db.revoked_sessions.find_one({"jti": jti}, {"_id": 1})
-            if inspect.isawaitable(revoked_res):
-                revoked = await revoked_res
-    except Exception as exc:
+        record = await db.auth_sessions.find_one({"session_id": payload["sid"]})
+        if not record or record["user_id"] != payload["sub"] or record["token_version"] != payload["tv"]:
+            raise invalid_session()
+        user = await validate_session(db, record)
+        if await db.revoked_sessions.find_one({"jti": payload["jti"]}, {"_id": 1}):
+            raise UnauthorizedError("Session has been revoked", code="SESSION_REVOKED")
+    except PyMongoError as exc:
         raise HTTPException(status_code=503, detail="User service unavailable") from exc
-
-    if not user:
-        raise UnauthorizedError("User not found")
-    if not user.get("is_active", True):
-        raise AccountDisabledError()
-    if not user.get("is_approved", True):
-        raise AccountPendingApprovalError()
-
-    token_tv = payload.get("tv", 0)
-    user_tv = user.get("token_version", 0)
-    if isinstance(token_tv, bool) or not isinstance(token_tv, int) or token_tv != user_tv:
-        raise UnauthorizedError("Session invalidated; please log in again")
-    if revoked:
-        raise UnauthorizedError("Session has been revoked")
 
     try:
         payload["role"] = Role(str(user.get("role", "")).strip().upper()).value
+        payload["email"] = user.get("email", "")
     except ValueError as exc:
         raise ForbiddenError("Invalid user role") from exc
     return payload, user

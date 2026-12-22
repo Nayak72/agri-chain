@@ -32,7 +32,12 @@ class UserResponse(BaseSchema, UserBase):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    user: UserResponse
+    session_id: str
+    expires_in: int
+    renew_before_seconds: int
+    activity_interval_seconds: int
+    session_expires_in: int
+    user: dict
 
 
 class LoginRequest(BaseModel):

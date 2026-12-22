@@ -1,18 +1,72 @@
 import { test, expect } from '@playwright/test'
 // Requires a running UI/API and seed_demo.py on an isolated demo database.
 // Every business mutation is performed through the React interface.
-test('six roles: farm through partial delivery and audit', async ({ page }) => {
+test.use({ trace: 'off' })
+test('six shared-cookie tabs: farm through partial delivery and audit', async ({ context }) => {
+  test.setTimeout(300000)
   const stamp = Date.now()
   const errors = []
-  page.on('pageerror', error => errors.push(error.message))
-  page.on('response', response => { if (response.status() >= 400 && response.url().includes('/api/')) console.log('API ERROR', response.status(), response.url()) })
-  async function login(name, password) {
-    if (await page.getByRole('button', { name: 'Sign out', exact: true }).count()) await page.getByRole('button', { name: 'Sign out', exact: true }).click()
-    else await page.goto('/login')
-    await page.locator('input[type=email]').fill(`${name}@agrichain.com`)
-    await page.locator('input[type=password]').fill(password)
+  const accounts = [
+    ['admin', 'Admin', 'ADMIN'], ['farmer1', 'Farmer', 'FARMER'],
+    ['warehouse1', 'Warehouse', 'WAREHOUSE_MANAGER'], ['buyer1', 'Buyer', 'BUYER'],
+    ['transporter1', 'Transporter', 'TRANSPORTER'], ['driver1', 'Driver', 'DRIVER'],
+  ]
+  const tabs = new Map()
+  let page
+  async function verify(tab, response) {
+    const { user, access_token, session_id } = await response.json()
+    expect(user.email).toBe(tab.email)
+    expect(user.role).toBe(tab.role)
+    tab.sid ??= session_id
+    expect(session_id).toBe(tab.sid)
+    expect(await tab.page.evaluate(() => sessionStorage.getItem('agrichain.active_session_id'))).toBe(tab.sid)
+    const header = tab.page.locator('header').first()
+    await expect(header).toContainText(user.full_name)
+    await expect(header).toContainText({ ADMIN: 'Administrator', FARMER: 'Farmer', BUYER: 'Buyer',
+      WAREHOUSE_MANAGER: 'Warehouse Manager', TRANSPORTER: 'Transporter', DRIVER: 'Driver' }[tab.role])
+    const headers = { Authorization: 'Bearer ' + access_token }
+    const me = await tab.page.request.get('/api/v1/auth/me', { headers })
+    expect(await me.json()).toMatchObject({ email: tab.email, role: tab.role })
+    const users = await tab.page.request.get('/api/v1/users', { headers })
+    expect(users.status()).toBe(tab.role === 'ADMIN' ? 200 : 403)
+  }
+  async function select(name, hard = false) {
+    const tab = tabs.get(name)
+    page = tab.page
+    await page.bringToFront()
+    const restored = page.waitForResponse(r => r.url().endsWith('/restore'))
+    if (hard) {
+      const cdp = await context.newCDPSession(page)
+      await cdp.send('Page.reload', { ignoreCache: true })
+      await cdp.detach()
+    } else await page.reload()
+    await verify(tab, await restored)
+  }
+  for (const [name, prefix, role] of accounts) {
+    page = await context.newPage()
+    const tab = { page, role, email: name + '@agrichain.com' }
+    tabs.set(name, tab)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto('/login')
+    await page.locator('#login-email').fill(tab.email)
+    await page.locator('#login-password').fill(prefix + '123!')
+    const login = page.waitForResponse(r => r.url().endsWith('/auth/login'))
     await page.locator('form button[type=submit]').click()
     await expect(page).toHaveURL(/dashboard/)
+    await verify(tab, await login)
+  }
+  expect(new Set([...tabs.values()].map(t => t.sid)).size).toBe(6)
+  const fresh = await context.newPage()
+  await fresh.goto('/dashboard')
+  await expect(fresh).toHaveURL(/login/)
+  await fresh.close()
+  for (const name of tabs.keys()) await select(name)
+  for (const name of [...tabs.keys()].reverse()) await select(name, true)
+  if (process.env.E2E_SHORT_TOKENS) {
+    await Promise.all([...tabs.values()].map(async tab => {
+      const refreshed = await tab.page.waitForResponse(r => r.url().endsWith('/refresh'), { timeout: 70000 })
+      await verify(tab, refreshed)
+    }))
   }
   const nav = async name => page.getByRole('link', { name, exact: true }).first().click()
   const field = (name) => page.locator(`[name="${name}"]`)
@@ -20,7 +74,7 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
     await page.getByRole('button', { name: button, exact: true }).click()
     await expect(page).toHaveURL(path)
   }
-  await login('admin', 'Admin123!')
+  await select('admin')
   await nav('Users')
   await expect(page.getByText('farmer1@agrichain.com', { exact: true })).toBeVisible()
   await nav('Produce')
@@ -31,7 +85,7 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   for (const [key, value] of Object.entries({ name: `Admin farm ${stamp}`, city: 'Nashik', state: 'Maharashtra', pincode: '422001' })) await field(key).fill(value)
   await save('Save farm', /farms\/[a-f0-9]+$/)
 
-  await login('farmer1', 'Farmer123!')
+  await select('farmer1')
   await nav('Farms')
   await page.getByRole('button', { name: 'Register Farm', exact: true }).click()
   for (const [key, value] of Object.entries({ name: `Mentor farm ${stamp}`, city: 'Nashik', state: 'Maharashtra', pincode: '422001' })) await field(key).fill(value)
@@ -44,18 +98,18 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   await save('Generate Batch Record', /batches\/(?!new)[^/]+$/)
   const batchName = await page.getByRole('heading', { level: 1, name: decodeURIComponent(new URL(page.url()).pathname.split('/').pop()), exact: true }).innerText()
 
-  await login('warehouse1', 'Warehouse123!')
+  await select('warehouse1')
   await nav('Inventory')
-  await page.getByRole('button', { name: 'Warehouse Receipts', exact: true }).click()
+  await page.getByRole('tab', { name: 'Warehouse Receipts', exact: true }).click()
   await field('warehouse_id').selectOption(await field('warehouse_id').locator('option').filter({ hasText: 'Nashik Demo Cold Warehouse' }).getAttribute('value'))
-  await field('batch_id').selectOption({ label: batchName })
+  await field('batch_id').selectOption(await field('batch_id').locator('option').filter({ hasText: batchName }).getAttribute('value'))
   for (const [key, value] of Object.entries({ accepted_weight_kg: '1950', damaged_weight_kg: '30', rejected_weight_kg: '20', storage_location: 'COLD-A1' })) await field(key).fill(value)
   await expect(field('received_weight_kg')).toHaveValue('2000')
-  await page.getByLabel('Store accepted goods in cold storage').check()
+  if (!await page.locator('#receipt-cold-storage').isChecked()) await page.locator('#receipt-cold-storage').check()
   await page.getByRole('button', { name: 'Save receipt', exact: true }).click()
-  await expect(page.getByRole('table')).toContainText('1,950')
+  await expect(page.getByText(/1,950 kg accepted/).first()).toBeVisible()
 
-  await login('buyer1', 'Buyer123!')
+  await select('buyer1')
   await nav('Purchase Orders')
   await page.getByRole('button', { name: 'New Purchase Order', exact: true }).first().click()
   await page.getByRole('combobox').selectOption({ label: `${batchName} — TOMATO (Mentor farm ${stamp}, Nashik, Maharashtra)` })
@@ -66,17 +120,19 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   const orderName = await page.getByRole('heading', { level: 1, name: /^PO-/ }).innerText()
   await expect(page.getByText(/^placed$/i)).toBeVisible()
 
-  await login('farmer1', 'Farmer123!')
+  await select('farmer1')
   await nav('Purchase Orders')
   await page.getByText(orderName, { exact: true }).click()
   await page.getByRole('button', { name: 'Accept Contract', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Book Freight Transport' })).toBeVisible()
+  await select('buyer1')
   await page.getByRole('button', { name: 'Book Freight Transport', exact: true }).click()
   await field('package_count').fill('100')
   await page.locator('form button[type=submit]').click()
   await expect(page).toHaveURL(/freight-bookings\/[a-f0-9]+$/)
   const bookingName = await page.getByRole('heading', { level: 1, name: /^FB-/ }).innerText()
 
-  await login('transporter1', 'Transporter123!')
+  await select('transporter1')
   await nav('Freight Bookings')
   await page.getByText(bookingName, { exact: true }).click()
   await page.getByRole('button', { name: 'Submit Quotation for this Booking', exact: true }).click()
@@ -85,13 +141,13 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   await page.getByRole('button', { name: 'Transmit Quotation Bid', exact: true }).click()
   await expect(page.getByText('Quotation submitted successfully to the freight exchange!')).toBeVisible()
 
-  await login('buyer1', 'Buyer123!')
+  await select('buyer1')
   await nav('Freight Bookings')
   await page.getByText(bookingName, { exact: true }).click()
   await page.getByRole('button', { name: 'Accept Quotation', exact: true }).click()
   await expect(page.getByText(/^confirmed$/i)).toBeVisible()
 
-  await login('transporter1', 'Transporter123!')
+  await select('transporter1')
   await nav('Freight Bookings')
   await page.getByText(bookingName, { exact: true }).click()
   await page.getByRole('button', { name: 'Create Shipment', exact: true }).click()
@@ -100,14 +156,21 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   await field('driver_id').selectOption(await driverOption.getAttribute('value'))
   await save('Confirm Shipment Dispatch', /shipments\/[a-f0-9]+$/)
   const shipmentName = await page.getByRole('heading', { level: 1, name: /^SHIP-/ }).innerText()
+  await select('warehouse1')
+  await nav('Shipments')
+  await page.getByText(shipmentName, { exact: true }).click()
   await page.getByRole('button', { name: 'Log Cargo Loading', exact: true }).first().click()
   await page.getByRole('dialog').locator('input[type=number]').first().fill('500')
   await page.getByRole('button', { name: 'Confirm Loaded', exact: true }).click()
+  await expect(page.getByText(/^loaded$/i).first()).toBeVisible()
+  await select('driver1')
+  await nav('Shipments')
+  await page.getByText(shipmentName, { exact: true }).click()
   await page.getByRole('button', { name: 'Dispatch Consignment', exact: true }).click()
   await page.getByRole('button', { name: 'Start Transit', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Mark Arrived at Destination', exact: true })).toBeVisible()
 
-  await login('driver1', 'Driver123!')
+  await select('driver1')
   await nav('Shipments')
   await page.getByText(shipmentName, { exact: true }).click()
   await page.getByRole('button', { name: 'Log Checkpoint', exact: true }).click()
@@ -123,6 +186,11 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   await page.getByRole('button', { name: 'Start manual simulation', exact: true }).click()
   expect((await startRes).ok()).toBeTruthy()
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  if (process.env.E2E_SHORT_TOKENS) {
+    const refresh = await page.waitForResponse(r => r.url().endsWith('/refresh'), { timeout: 70000 })
+    await verify(tabs.get('driver1'), refresh)
+    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  }
   for (let i = 0; i < 5; i++) {
     const response = page.waitForResponse(r => r.url().includes('next-reading') && r.request().method() === 'POST')
     await page.getByRole('button', { name: 'Simulate reading', exact: true }).click()
@@ -148,14 +216,14 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Stop', exact: true }).click()
 
-  await login('transporter1', 'Transporter123!')
+  await select('driver1')
   await nav('Shipments')
   await page.getByText(shipmentName, { exact: true }).click()
   await page.getByRole('button', { name: 'Mark Arrived at Destination', exact: true }).click()
   await page.getByRole('button', { name: 'Set Out for Delivery', exact: true }).click()
   await expect(page.getByText('Awaiting delivery inspection by the buyer.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Record Delivery Inspection' })).toHaveCount(0)
-  await login('buyer1', 'Buyer123!')
+  await select('buyer1')
   await nav('Shipments')
   await page.getByText(shipmentName, { exact: true }).click()
   await page.getByRole('button', { name: 'Record Delivery Inspection' }).click()
@@ -170,10 +238,21 @@ test('six roles: farm through partial delivery and audit', async ({ page }) => {
   await nav('Shipments')
   await page.getByText(shipmentName, { exact: true }).click()
   await expect(page.getByText(/^partially delivered$/i).first()).toBeVisible()
-  await login('admin', 'Admin123!')
-  await nav('Analytics')
+  await select('admin')
   await nav('Ledger')
   await page.getByRole('button', { name: 'Verify Ledger Integrity', exact: true }).click()
   await expect(page.getByText(/Chain.*Valid|Integrity.*Verified|Verification.*Passed/i).first()).toBeVisible()
+  const analytics = page.waitForResponse(r => r.url().endsWith('/analytics/quality'))
+  await nav('Analytics')
+  expect((await analytics).ok()).toBeTruthy()
+  await expect(page).toHaveURL(/analytics/)
+  for (const name of ['farmer1', 'buyer1']) {
+    await select(name)
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(page).toHaveURL(/login/)
+    await page.reload()
+    await expect(page.locator('#login-email')).toBeVisible()
+  }
+  await select('admin')
   expect(errors).toEqual([])
 })

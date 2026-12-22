@@ -48,7 +48,6 @@ export default function ProduceCreatePage() {
       queryClient.invalidateQueries()
       navigate(`/produce/${newId}`)
     } catch (err) {
-      console.error('Produce creation error:', err)
       setError(formatApiErrorMessage(err, 'Failed to create produce item.'))
     } finally {
       setLoading(false)

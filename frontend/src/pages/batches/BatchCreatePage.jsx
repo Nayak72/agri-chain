@@ -94,7 +94,6 @@ export default function BatchCreatePage() {
       queryClient.invalidateQueries()
       navigate(`/batches/${newKey}`)
     } catch (err) {
-      console.error('Batch creation error:', err)
       setError(formatApiErrorMessage(err, 'Failed to create harvest batch.'))
     } finally {
       setLoading(false)

@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import AuthContext, { AuthProvider } from '../context/AuthContext'
-import apiClient, { authClient, tokenStore, setAuthInvalidatedHandler } from '../api/client'
+import apiClient, { sessionClient, tokenStore, setAuthInvalidatedHandler } from '../api/client'
 import { authApi } from '../api/auth.api'
 import { batchesApi, inventoryApi, warehousesApi } from '../api/agriculture.api'
 import { freightBookingsApi, freightQuotesApi, shipmentsApi } from '../api/commerce.api'
@@ -172,20 +172,20 @@ describe('Phase 6 & Security UI Stabilization Regressions', () => {
   })
 
   it('BUG-12: ordered logout clears token locally first, revokes server session with captured Bearer, and surfaces warning on failure', async () => {
-    vi.spyOn(authClient, 'get').mockResolvedValue({ data: { access_token: null } })
+    const sid = 'a'.repeat(64)
     let capturedAuthHeader = null
-    const deleteSpy = vi.spyOn(authClient, 'delete').mockImplementation(async (_url, config) => {
+    const deleteSpy = vi.spyOn(sessionClient, 'delete').mockImplementation(async (_url, config) => {
       if (config?.headers?.Authorization) {
         capturedAuthHeader = config.headers.Authorization
         expect(tokenStore.get()).toBeNull()
       }
       throw new Error('Network unreachable')
     })
-    vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { saved: true } })
-    vi.spyOn(authApi, 'login').mockResolvedValue({ data: { access_token: 'sess-tok' } })
-    vi.spyOn(authApi, 'me').mockResolvedValue({
-      data: { id: 'u1', email: 'buyer@test.com', role: 'BUYER', full_name: 'Buyer' },
-    })
+    vi.spyOn(authApi, 'login').mockResolvedValue({ data: {
+      session_id: sid, access_token: 'sess-tok', expires_in: 900, session_expires_in: 7200,
+      renew_before_seconds: 60, activity_interval_seconds: 60,
+      user: { id: 'u1', email: 'buyer@test.com', role: 'BUYER', full_name: 'Buyer' },
+    } })
 
     let ctxRef = null
     function Harness() {
@@ -208,12 +208,13 @@ describe('Phase 6 & Security UI Stabilization Regressions', () => {
     await waitFor(() => expect(ctxRef.isAuthenticated).toBe(true))
 
     await ctxRef.logout()
-    expect(deleteSpy).toHaveBeenCalledWith('/auth/session', expect.objectContaining({
+    expect(deleteSpy).toHaveBeenCalledWith(`/auth/sessions/${sid}`, expect.objectContaining({
       withCredentials: true,
       headers: expect.objectContaining({ Authorization: 'Bearer sess-tok' }),
     }))
     expect(capturedAuthHeader).toBe('Bearer sess-tok')
-    expect(sessionStorage.getItem('agrichain_logout_pending')).toBe('1')
+    expect(sessionStorage.getItem('agrichain.pending_logouts')).toBe(sid)
+    expect(sessionStorage.getItem('agrichain.active_session_id')).toBeNull()
     expect(await screen.findByText(/server session cleanup failed/i)).toBeInTheDocument()
   })
 

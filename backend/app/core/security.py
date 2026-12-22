@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
 import uuid
 from jose import jwt, JWTError
+from jose.exceptions import ExpiredSignatureError
+from app.core.exceptions import UnauthorizedError
 from passlib.context import CryptContext
 from app.core.config import get_settings
 
@@ -50,7 +52,7 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     return encoded_jwt
 
 
-def decode_token(token: str) -> Optional[Dict[str, Any]]:
+def decode_token(token: str, *, report_expiry: bool = False) -> Optional[Dict[str, Any]]:
     if not isinstance(token, str) or not token.strip():
         return None
     try:
@@ -61,17 +63,9 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
             options={"require_exp": True, "require_sub": True},
         )
         return payload
-    except JWTError:
+    except ExpiredSignatureError:
+        if report_expiry:
+            raise UnauthorizedError("Access token expired", code="ACCESS_TOKEN_EXPIRED") from None
         return None
-
-
-def create_token_pair(user_id: str, email: str, role: str, *, token_version: int = 0) -> Dict[str, str]:
-    return {
-        "access_token": create_access_token({
-            "sub": user_id,
-            "email": email,
-            "role": role,
-            "tv": int(token_version) if isinstance(token_version, int) and not isinstance(token_version, bool) else 0,
-        }),
-        "token_type": "bearer",
-    }
+    except (JWTError, ValueError, TypeError):
+        return None

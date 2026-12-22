@@ -1,5 +1,7 @@
 # AgriChain Final Security Review
 
+> Historical review. The [current session architecture](authentication.md) supersedes the authentication and verification notes below.
+
 **Date:** 2026-12-07  
 **Scope:** Authentication, Session Lifecycle, Rate Limiting, Input/Boundary Validation, CORS/CSRF/Headers, and Secret/Log Hygiene
 

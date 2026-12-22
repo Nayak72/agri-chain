@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useLocation, Link } from 'react-router-dom'
+import { pageCapabilityForPath } from '../constants/pageCapabilities'
 import { useAuth } from '../context/AuthContext'
 import {
   Leaf,
@@ -47,7 +48,7 @@ const utf8ByteLength = (str) => new TextEncoder().encode(str || '').length
 export default function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { login, devAccounts, isAuthenticated, error: authContextError, logoutWarning } = useAuth()
+  const { login, can, loading: restoring, devAccounts, isAuthenticated, error: authContextError, logoutWarning } = useAuth()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -61,7 +62,10 @@ export default function LoginPage() {
   const passwordValid = () => password.length > 0 && password.trim().length > 0 && utf8ByteLength(password) <= 72
   const isValid = () => validateEmail(email) && passwordValid()
 
-  const from = location.state?.from?.pathname || '/dashboard'
+  const requested = location.state?.from?.pathname
+  const capability = typeof requested === 'string' && /^\/(?!\/)/.test(requested) && !requested.includes('\\')
+    ? pageCapabilityForPath(requested) : null
+  const from = capability && can?.(capability) ? requested : '/dashboard'
 
   // If already authenticated, redirect to destination
   useEffect(() => {
@@ -92,9 +96,7 @@ export default function LoginPage() {
     const result = await login(email, password)
     setLoading(false)
 
-    if (result.success) {
-      navigate(from, { replace: true })
-    } else {
+    if (!result.success) {
       setFormError(result.error || 'Authentication failed.')
       setPassword('')
     }
@@ -158,7 +160,7 @@ export default function LoginPage() {
                 <Leaf className="w-6 h-6 stroke-[2.2]" />
               </div>
               <h2 className="text-2xl font-bold text-ink-primary tracking-tight font-serif">Operations Access</h2>
-              <p className="text-ink-secondary text-sm mt-1">Sign in to your AgriChain workspace</p>
+              <p className="text-ink-secondary text-sm mt-1">{restoring ? 'Restoring session…' : 'Sign in to your AgriChain workspace'}</p>
             </div>
 
             {/* Error / Session Warning banner */}
@@ -238,7 +240,7 @@ export default function LoginPage() {
               {/* Submit Button */}
               <button
                 type="submit"
-                disabled={loading || !isValid()}
+                disabled={restoring || loading || !isValid()}
                 className="w-full mt-2 h-11 rounded-xl bg-forest hover:bg-forest-dark text-white font-semibold text-sm shadow-xs disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-150 cursor-pointer flex items-center justify-center gap-2"
               >
                 {loading ? (

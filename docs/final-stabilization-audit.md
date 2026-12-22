@@ -1,5 +1,7 @@
 # AgriChain Final Stabilization Audit & Traceability Matrix
 
+> Historical review. The [current session architecture](authentication.md) supersedes the authentication and verification notes below.
+
 **Date:** 2026-12-07  
 **Baseline Revision:** `13686dcb747aac51a52aebcf6173d62ea2bb6ca7`  
 **Stabilization Commits:** `7be2ca45c07fc56ec684f0d6c15e6fdcfd5c7120` + final verification fixes

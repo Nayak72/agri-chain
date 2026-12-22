@@ -3,6 +3,7 @@ import { test, expect } from '@playwright/test'
 // Requires running isolated backend + frontend seeded via backend/scripts/seed_demo.py.
 // Exercises Cold-Chain Simulator regression coverage Tests A through G end-to-end.
 
+test.use({ trace: 'off' })
 test('cold-chain simulator end-to-end stability, playback controls, alerts, and lifecycle (Tests A-G)', async ({ page }) => {
   const stamp = Date.now()
   const pageErrors = []
@@ -63,16 +64,16 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
 
     await login('warehouse1', 'Warehouse123!')
     await nav('Inventory')
-    await page.getByRole('button', { name: 'Warehouse Receipts', exact: true }).click()
+    await page.getByRole('tab', { name: 'Warehouse Receipts', exact: true }).click()
     await field('warehouse_id').selectOption(await field('warehouse_id').locator('option').filter({ hasText: 'Nashik Demo Cold Warehouse' }).getAttribute('value'))
-    await field('batch_id').selectOption({ label: batchName })
+    await field('batch_id').selectOption(await field('batch_id').locator('option').filter({ hasText: batchName }).getAttribute('value'))
     await field('accepted_weight_kg').fill(String(qtyKg))
     await field('damaged_weight_kg').fill('0')
     await field('rejected_weight_kg').fill('0')
     await field('storage_location').fill('COLD-SIM-1')
-    await page.getByLabel('Store accepted goods in cold storage').check()
+    if (!await page.locator('#receipt-cold-storage').isChecked()) await page.locator('#receipt-cold-storage').check()
     await page.getByRole('button', { name: 'Save receipt', exact: true }).click()
-    await expect(page.getByRole('table')).toContainText(String(qtyKg))
+    await expect(page.getByText(`${qtyKg} kg accepted`, { exact: false }).first()).toBeVisible()
 
     await login('buyer1', 'Buyer123!')
     await nav('Purchase Orders')
@@ -123,8 +124,9 @@ test('cold-chain simulator end-to-end stability, playback controls, alerts, and 
 
   // 1) Create & cancel a historical shipment first (proves active prioritization & clean shipment switching)
   const { shipmentName: shipCancel } = await createShipmentFlow({ suffix: `C-${stamp}`, qtyKg: 100, packageCount: 5 })
-  page.once('dialog', d => d.accept('Historical monitoring reference cancellation'))
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.locator('#ship-cancel-reason').fill('Historical monitoring reference cancellation')
+  await page.getByRole('button', { name: 'Confirm Cancel', exact: true }).click()
   await expect(page.getByText(/^cancelled$/i).first()).toBeVisible()
 
   // 2) Create an active IN_TRANSIT shipment for Tests A-G

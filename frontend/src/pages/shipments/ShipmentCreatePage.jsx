@@ -160,7 +160,6 @@ function ShipmentForm() {
       queryClient.invalidateQueries()
       navigate(`/shipments/${newId}`)
     } catch (err) {
-      console.error('Shipment creation error:', err)
       setError(formatApiErrorMessage(err, 'Failed to initialize shipment.'))
     } finally {
       setLoading(false)

@@ -200,11 +200,11 @@ export default function SettingsPage() {
             </div>
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
               <span className="text-stone-500 font-sans">Session Token Lifecycle:</span>
-              <span className="text-stone-900 font-medium">8 Hours (Scoped jti + token_version)</span>
+              <span className="text-stone-900 font-medium">Automatic renewal with idle and absolute limits</span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-stone-100">
               <span className="text-stone-500 font-sans">Session Cookie Persistence:</span>
-              <span className="text-emerald-700 font-semibold">HttpOnly, SameSite=Strict Cookie</span>
+              <span className="text-emerald-700 font-semibold">Per-session HttpOnly, SameSite=Strict</span>
             </div>
             <div className="flex items-center justify-between py-2">
               <span className="text-stone-500 font-sans">XSS Protection:</span>

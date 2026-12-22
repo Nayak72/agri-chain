@@ -3,6 +3,8 @@ version: '3.8'
 services:
   mongodb:
     image: mongo:7.0
+    ulimits:
+      nofile: 64000
     container_name: agri-chain-mongodb
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
     ports:
@@ -33,8 +35,11 @@ services:
       - MONGODB_URI=mongodb://mongodb:27017/agri_chain?replicaSet=rs0&directConnection=true
       - DATABASE_NAME=agri_chain
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:-dev-secret-change-in-production}
-      - JWT_ACCESS_TOKEN_EXPIRE_MINUTES=30
-      - JWT_REFRESH_TOKEN_EXPIRE_DAYS=7
+      - JWT_ACCESS_TOKEN_EXPIRE_MINUTES=${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      - AUTH_SESSION_IDLE_TIMEOUT_MINUTES=${AUTH_SESSION_IDLE_TIMEOUT_MINUTES:-120}
+      - AUTH_SESSION_ABSOLUTE_TIMEOUT_HOURS=${AUTH_SESSION_ABSOLUTE_TIMEOUT_HOURS:-12}
+      - AUTH_SESSION_RENEWAL_THRESHOLD_SECONDS=${AUTH_SESSION_RENEWAL_THRESHOLD_SECONDS:-60}
+      - AUTH_SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS=${AUTH_SESSION_ACTIVITY_UPDATE_INTERVAL_SECONDS:-60}
       - CORS_ORIGINS=http://localhost:3000
       - UPLOAD_DIRECTORY=uploads
       - SIMULATOR_ENABLED=${SIMULATOR_ENABLED:-true}

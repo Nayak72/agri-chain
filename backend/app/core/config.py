@@ -1,7 +1,8 @@
 from typing import Annotated, Any, Optional
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 ALLOWED_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
 
@@ -16,7 +17,11 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = "dev-secret-change-in-production"
     jwt_algorithm: str = "HS256"
-    jwt_access_token_expire_minutes: int = 480
+    jwt_access_token_expire_minutes: int = Field(15, gt=0, le=60)
+    auth_session_idle_timeout_minutes: int = Field(120, gt=0, le=43200)
+    auth_session_absolute_timeout_hours: int = Field(12, gt=0, le=720)
+    auth_session_renewal_threshold_seconds: int = Field(60, gt=0)
+    auth_session_activity_update_interval_seconds: int = Field(60, gt=0)
 
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000", "http://localhost:5173"]
     enable_docs: Optional[bool] = None
@@ -56,6 +61,16 @@ class Settings(BaseSettings):
         if algo not in ALLOWED_JWT_ALGORITHMS:
             raise ValueError(f"Unsupported JWT_ALGORITHM: {self.jwt_algorithm}")
         self.jwt_algorithm = algo
+        if self.auth_session_renewal_threshold_seconds >= self.jwt_access_token_expire_minutes * 60:
+            raise ValueError("Renewal threshold must be shorter than the access token lifetime")
+        if self.auth_session_activity_update_interval_seconds >= self.auth_session_idle_timeout_minutes * 60:
+            raise ValueError("Activity interval must be shorter than the idle timeout")
+        self.cors_origins = [origin.rstrip("/").lower() for origin in self.cors_origins]
+        for origin in self.cors_origins:
+            parsed = urlsplit(origin)
+            if ("*" in origin or parsed.scheme not in ("http", "https") or not parsed.hostname
+                    or parsed.username is not None or origin != f"{parsed.scheme}://{parsed.netloc}"):
+                raise ValueError("Credentialed CORS requires explicit HTTP(S) origins")
         if self.app_env not in ("development", "test"):
             if self.jwt_secret_key == "dev-secret-change-in-production" or len(self.jwt_secret_key) < 32:
                 raise ValueError("JWT_SECRET_KEY must be at least 32 characters outside development")

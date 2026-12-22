@@ -95,7 +95,6 @@ function RegistrationForm() {
       queryClient.invalidateQueries()
       navigate('/fleet')
     } catch (err) {
-      console.error('Vehicle registration error:', err)
       setError(formatApiErrorMessage(err, 'Failed to register vehicle.'))
     } finally {
       setLoading(false)
