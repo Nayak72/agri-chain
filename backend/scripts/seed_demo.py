@@ -128,7 +128,7 @@ async def seed():
                 )
             await run_in_txn(create_batch)
         print("Demo ready: six roles, Nashik tomato batch (2000 kg), Nashik cold warehouse, two reefers and drivers.")
-        print("Demo passwords follow Role123! (for example, Admin123!).")
+        print("Only new demo accounts use the role defaults. Existing passwords are unchanged.")
     finally:
         await close_mongo_connection()
 

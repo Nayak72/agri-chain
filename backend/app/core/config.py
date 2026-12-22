@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated, Any, Optional
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
@@ -5,6 +6,8 @@ from functools import lru_cache
 from urllib.parse import urlsplit
 
 ALLOWED_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
+DEFAULT_ACCESS_TOKEN_MINUTES = 15
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -17,7 +20,7 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = "dev-secret-change-in-production"
     jwt_algorithm: str = "HS256"
-    jwt_access_token_expire_minutes: int = Field(15, gt=0, le=60)
+    jwt_access_token_expire_minutes: int = Field(DEFAULT_ACCESS_TOKEN_MINUTES, gt=0, le=60)
     auth_session_idle_timeout_minutes: int = Field(120, gt=0, le=43200)
     auth_session_absolute_timeout_hours: int = Field(12, gt=0, le=720)
     auth_session_renewal_threshold_seconds: int = Field(60, gt=0)
@@ -33,6 +36,19 @@ class Settings(BaseSettings):
     auth_register_max_attempts: int = 10
     auth_register_window_seconds: int = 300
     bcrypt_max_concurrency: int = 8
+
+    @field_validator("jwt_access_token_expire_minutes", mode="before")
+    @classmethod
+    def migrate_legacy_access_lifetime(cls, value: Any) -> Any:
+        # The pre-session Render configuration explicitly set the old default.
+        if str(value).strip() == "480":
+            logger.warning(
+                "Legacy JWT_ACCESS_TOKEN_EXPIRE_MINUTES=480 detected. Using %d minutes. "
+                "Update the deployment setting to %d.",
+                DEFAULT_ACCESS_TOKEN_MINUTES, DEFAULT_ACCESS_TOKEN_MINUTES,
+            )
+            return DEFAULT_ACCESS_TOKEN_MINUTES
+        return value
 
     @field_validator("app_env", mode="before")
     @classmethod

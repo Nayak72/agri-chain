@@ -233,6 +233,34 @@ class TestTwoScopeSessionRevocation:
 class TestRateLimitOriginAndHttpSecurity:
     """BUG-11 + Origin checks + ASGI HTTP transport verification."""
 
+    @pytest.mark.parametrize("user,reason", [
+        (None, "account_not_found"),
+        ({"role": "ADMIN"}, "missing_password_hash"),
+        ({"password_hash": "private-hash"}, "password_verification_failed"),
+    ])
+    async def test_login_diagnostics_stay_in_server_logs(self, user, reason, caplog, monkeypatch):
+        db = MagicMock()
+        db.users.find_one = AsyncMock(return_value=user)
+        monkeypatch.setattr("app.api.v1.endpoints.auth._can_use_mongo_rate_limiter", lambda db: False)
+        monkeypatch.setattr(get_settings(), "database_name", "agri_chain_test")
+        app.dependency_overrides[get_database] = lambda: db
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post("/api/v1/auth/login", json={
+                    "email": "operator@example.com", "password": "private-password",
+                })
+            assert response.status_code == 401
+            assert response.json()["error"]["message"] == "Invalid credentials"
+            assert "set-cookie" not in response.headers
+            assert f"database=agri_chain_test reason={reason}" in caplog.text
+            assert reason not in response.text and "agri_chain_test" not in response.text
+            for secret in ("operator@example.com", "private-password", "private-hash"):
+                assert secret not in caplog.text
+            db.auth_sessions.insert_one.assert_not_called()
+        finally:
+            app.dependency_overrides.clear()
+            _memory_rate_limits.clear()
+
     @pytest.mark.asyncio
     async def test_rate_limiter_runs_before_bcrypt_and_returns_429_retry_after(self, monkeypatch):
         _memory_rate_limits.clear()

@@ -106,6 +106,23 @@ class TestSanitizedUri:
 
 
 class TestProductionSecuritySettings:
+    def test_legacy_render_lifetime_issues_short_access_tokens(self, monkeypatch, caplog):
+        from app.core import security
+
+        monkeypatch.setenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "480")
+        settings = Settings(app_env="production", jwt_secret_key="a" * 32, _env_file=None)
+        assert settings.jwt_access_token_expire_minutes == 15
+        assert "JWT_ACCESS_TOKEN_EXPIRE_MINUTES=480" in caplog.text
+        monkeypatch.setattr(security, "settings", settings)
+        claims = security.decode_token(security.create_access_token({"sub": "test"}))
+        assert claims["exp"] - claims["iat"] == 900
+
+    @pytest.mark.parametrize("value", ["0", "61", "479", "481", "invalid"])
+    def test_other_invalid_lifetimes_still_fail(self, monkeypatch, value):
+        monkeypatch.setenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", value)
+        with pytest.raises(ValueError, match="jwt_access_token_expire_minutes"):
+            Settings(app_env="production", jwt_secret_key="a" * 32, _env_file=None)
+
     def test_production_rejects_default_jwt_secret(self):
         with pytest.raises(ValueError, match="JWT_SECRET_KEY must be at least 32 characters"):
             Settings(

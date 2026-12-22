@@ -29,7 +29,7 @@ npm run dev
 
 The API is at `http://localhost:8000/api/v1`, Swagger at `http://localhost:8000/docs`, and the Vite UI at `http://localhost:5173`.
 
-Use the seed step only with an isolated demo database. The seed creates one account per role, a 2,000 kg Nashik tomato batch, a Nashik warehouse, and two refrigerated vehicles and drivers. The accounts use the role passwords shown on the login page (`Admin123!`, `Farmer123!`, `Warehouse123!`, `Transporter123!`, `Driver123!`, and `Buyer123!`). Their email addresses are `<role>@agrichain.com` (the named farmer, warehouse, transporter, driver, and buyer accounts use the `1` suffix). The second driver is a fleet record without a separate login.
+Use the seed step only with an isolated demo database. The seed creates one account per role, a 2,000 kg Nashik tomato batch, a Nashik warehouse, and two refrigerated vehicles and drivers. Only newly created demo accounts use the initial passwords shown on the development login page (`Admin123!`, `Farmer123!`, `Warehouse123!`, `Transporter123!`, `Driver123!`, and `Buyer123!`). Their email addresses are `<role>@agrichain.com` (the named farmer, warehouse, transporter, driver, and buyer accounts use the `1` suffix). The second driver is a fleet record without a separate login.
 
 ## Workflow
 
@@ -41,7 +41,7 @@ Use the seed step only with an isolated demo database. The seed creates one acco
 
 ## Authentication
 
-Each independent tab can use its own account. A non-secret selector in sessionStorage identifies a server session backed by a session-specific HttpOnly credential. Access JWTs stay in memory and renew automatically. Defaults are 15 minutes per JWT, 2 hours idle and 12 hours absolute. Existing installations require one fresh login and must replace any 480-minute JWT override.
+Each independent tab can use its own account. A non-secret selector in sessionStorage identifies a server session backed by a session-specific HttpOnly credential. Access JWTs stay in memory and renew automatically. Defaults are 15 minutes per JWT, 2 hours idle and 12 hours absolute. Existing installations require one fresh login. The old 480-minute setting now maps to 15 minutes with a startup warning. Set `JWT_ACCESS_TOKEN_EXPIRE_MINUTES=15` explicitly to remove the warning.
 
 See the [session API and migration guide](docs/authentication.md) for deployment settings, browser recovery, the isolated test commands and the six-tab demonstration.
 

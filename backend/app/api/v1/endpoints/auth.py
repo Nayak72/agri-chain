@@ -2,6 +2,7 @@ import asyncio
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import inspect
+import logging
 import time
 from typing import Annotated, Optional, Union
 
@@ -29,6 +30,7 @@ from app.services import auth_service as sessions
 from app.schemas.validators import clean_schema_str, normalize_email, normalize_phone, validate_password_policy
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 SESSION_PATH = "/api/v1/auth/sessions"
 
 _MEMORY_RATE_LIMIT_MAX_KEYS = 4096
@@ -413,18 +415,15 @@ async def login(
     )
 
     user = await db.users.find_one({"email": clean_email})
-    if not user:
-        await _consume_rate_limit(
-            db,
-            rate_key,
-            settings.auth_rate_limit_max_attempts,
-            settings.auth_rate_limit_window_seconds,
-            enforce=False,
-        )
-        raise UnauthorizedError("Invalid credentials")
-
-    password_hash = user.get("password_hash")
+    password_hash = user.get("password_hash") if user else None
     if not password_hash or not await _verify_password_bounded(credentials.password, password_hash):
+        # Keep the cause private. Never log the email, rate key, password or hash.
+        reason = "password_verification_failed"
+        if not user:
+            reason = "account_not_found"
+        elif not password_hash:
+            reason = "missing_password_hash"
+        logger.warning("Login rejected database=%s reason=%s", settings.database_name, reason)
         await _consume_rate_limit(
             db,
             rate_key,

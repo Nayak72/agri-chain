@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Wipe the remote database while preserving the 5 default account logins.
+Wipe the remote database while preserving the 6 default account logins.
 
 This script will:
-1. Keep the 5 default user accounts (admin, farmer1, warehouse1, transporter1, driver1, buyer1)
+1. Keep the 6 default user accounts (admin, farmer1, warehouse1, transporter1, driver1, buyer1)
 2. Delete all other data from all collections
 3. Reset the database to a clean state with only the default accounts
 
@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.db.mongodb import connect_to_mongo, close_mongo_connection, get_database
 from app.core.config import get_settings
 
-# The 5 default accounts to preserve
+# The 6 default accounts to preserve
 DEFAULT_EMAILS = [
     "admin@agrichain.com",
     "farmer1@agrichain.com",
@@ -30,7 +30,7 @@ DEFAULT_EMAILS = [
 
 
 async def wipe_database_keep_defaults():
-    """Wipe all data except the 5 default user accounts."""
+    """Wipe all data except the 6 default user accounts."""
     settings = get_settings()
     
     print("=" * 70)
@@ -38,9 +38,8 @@ async def wipe_database_keep_defaults():
     print("=" * 70)
     print(f"Environment: {settings.app_env}")
     print(f"Database: {settings.database_name}")
-    print(f"MongoDB URI: {settings.mongodb_uri[:50]}...")
     print()
-    print("This will DELETE ALL DATA except these 5 default accounts:")
+    print("This will DELETE ALL DATA except these 6 default accounts:")
     for email in DEFAULT_EMAILS:
         print(f"  - {email}")
     print()
@@ -58,7 +57,7 @@ async def wipe_database_keep_defaults():
     try:
         db = get_database()
         
-        # Step 1: Backup the 5 default users
+        # Step 1: Backup the 6 default users
         print("\nStep 1: Backing up default user accounts...")
         default_users = []
         async for user in db.users.find({"email": {"$in": DEFAULT_EMAILS}}):
@@ -89,7 +88,7 @@ async def wipe_database_keep_defaults():
             await db[collection_name].drop()
             print(f"  ✓ Dropped {collection_name} ({count} documents)")
         
-        # Step 4: Restore the 5 default users
+        # Step 4: Restore the 6 default users
         print("\nStep 4: Restoring default user accounts...")
         now = datetime.now(timezone.utc)
         for user in default_users:
@@ -108,13 +107,7 @@ async def wipe_database_keep_defaults():
         print("=" * 70)
         print(f"✓ All data wiped except {len(default_users)} default accounts")
         print("✓ Database is now in clean state")
-        print("\nDefault account credentials:")
-        print("  - admin@agrichain.com / Admin123!")
-        print("  - farmer1@agrichain.com / Farmer123!")
-        print("  - warehouse1@agrichain.com / Warehouse123!")
-        print("  - transporter1@agrichain.com / Transporter123!")
-        print("  - driver1@agrichain.com / Driver123!")
-        print("  - buyer1@agrichain.com / Buyer123!")
+        print("Restored accounts retain their existing passwords.")
         print("\nYou can now start the application with a fresh database.")
         print("=" * 70)
         

@@ -33,6 +33,48 @@ async def db(monkeypatch):
         client.close()
 
 
+async def test_admin_recovery_restores_login_and_revokes_prior_sessions(db):
+    from app.api.v1.endpoints.auth import UserLogin, login
+    from app.cli import reset_admin_password
+    from app.core.exceptions import UnauthorizedError
+    from app.core.security import get_password_hash
+    from scripts.seed_demo import PASSWORD_BY_ROLE
+
+    email = "admin@agrichain.com"
+    admin = {"email": email, "role": "ADMIN", "is_active": True, "is_approved": True,
+             "password_hash": get_password_hash("previous-password"), "token_version": 4}
+    await db.users.insert_one(admin)
+    before = await login(UserLogin(email=email, password="previous-password"), db=db)
+    with pytest.raises(UnauthorizedError, match="Invalid credentials"):
+        await login(UserLogin(email=email, password=PASSWORD_BY_ROLE["ADMIN"]), db=db)
+
+    await reset_admin_password(db, email.upper(), "replacement-password")
+    with pytest.raises(UnauthorizedError, match="Invalid credentials"):
+        await login(UserLogin(email=email, password="previous-password"), db=db)
+    after = await login(UserLogin(email=email, password="replacement-password"), db=db)
+    assert after.user["id"] == before.user["id"]
+    assert after.user["role"] == "ADMIN"
+    old = await db.auth_sessions.find_one({"session_id": before.session_id})
+    new = await db.auth_sessions.find_one({"session_id": after.session_id})
+    assert old["revoked_reason"] == "password_changed"
+    assert new["token_version"] == 5 and new["revoked_at"] is None
+
+
+async def test_admin_recovery_cannot_create_promote_or_reactivate_users(db):
+    from app.cli import reset_admin_password
+
+    for role, active, approved in [("BUYER", True, True), ("ADMIN", False, True), ("ADMIN", True, False)]:
+        email = f"{role}-{active}-{approved}@example.com".lower()
+        user = {"email": email, "role": role, "is_active": active, "is_approved": approved}
+        await db.users.insert_one(user)
+        with pytest.raises(SystemExit, match="No active, approved admin"):
+            await reset_admin_password(db, email, "replacement-password")
+        assert await db.users.find_one({"email": email}) == user
+    with pytest.raises(SystemExit, match="No active, approved admin"):
+        await reset_admin_password(db, "missing@example.com", "replacement-password")
+    assert await db.users.count_documents({}) == 3
+
+
 async def stock_fixture(db, accepted=100):
     from app.schemas.validators import ist_today
     farmer, manager, buyer = (str(ObjectId()) for _ in range(3))
@@ -378,6 +420,7 @@ async def test_legacy_movement_backfill_is_idempotent_and_does_not_invent_histor
 
 
 async def test_demo_seed_idempotent_and_preserves_existing_data(db, monkeypatch):
+    from app.core.security import get_password_hash, verify_password
     from scripts import seed_demo
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -386,10 +429,15 @@ async def test_demo_seed_idempotent_and_preserves_existing_data(db, monkeypatch)
     monkeypatch.setattr(seed_demo, 'close_mongo_connection', AsyncMock())
     monkeypatch.setattr(seed_demo, 'get_database', lambda: db)
     await seed_demo.seed()
+    admin = await db.users.find_one({"email": "admin@agrichain.com"})
+    assert verify_password(seed_demo.PASSWORD_BY_ROLE["ADMIN"], admin["password_hash"])
+    custom_hash = get_password_hash("existing-password")
+    await db.users.update_one({"_id": admin["_id"]}, {"$set": {"password_hash": custom_hash}})
     collections = ['users', 'farms', 'warehouses', 'produce_catalogue', 'produce_batches', 'transporters', 'vehicles', 'drivers', 'ledger_blocks']
     before = {name: await db[name].count_documents({}) for name in collections}
     await db.vehicles.update_one({'vehicle_id': 'VEH-DEMO-1'}, {'$set': {'status': 'ASSIGNED', 'current_assignment': 'preserve-me'}})
     await seed_demo.seed()
+    assert (await db.users.find_one({"_id": admin["_id"]}))["password_hash"] == custom_hash
     assert {name: await db[name].count_documents({}) for name in collections} == before
     assert (await db.vehicles.find_one({'vehicle_id': 'VEH-DEMO-1'}))['current_assignment'] == 'preserve-me'
     assert (await db.produce_catalogue.find_one({'produce_type': 'TOMATO'}))['category'] == 'VEGETABLE'

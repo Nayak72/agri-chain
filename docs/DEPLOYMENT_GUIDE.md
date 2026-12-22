@@ -185,7 +185,7 @@ If you prefer configuring via the Render Dashboard manually:
 
 ---
 
-Before rollout, replace any 480-minute JWT override. Follow the [session migration and proxy checks](authentication.md). Keep the public API prefix at `/api/v1` and preserve `Origin`, `X-AgriChain-Session`, `Cookie` and every `Set-Cookie` header. Disable caching on the authentication routes.
+Set `JWT_ACCESS_TOKEN_EXPIRE_MINUTES=15` in Render’s **Environment** settings and redeploy. Older builds can fail to start with the old value of `480`. The current backend maps that exact value to 15 and logs a warning. Follow the [session migration and proxy checks](authentication.md). Keep the public API prefix at `/api/v1` and preserve `Origin`, `X-AgriChain-Session`, `Cookie` and every `Set-Cookie` header. Disable caching on the authentication routes.
 
 ## Part D — Vercel Frontend Deployment
 
@@ -322,10 +322,12 @@ python scripts/seed_demo.py
 Connecting to MongoDB at mongodb+srv://[REDACTED]@agrichain-cluster.xxxxx.mongodb.net/?retryWrites=true&w=majority
 Connected to replica set: atlas-xxxxx-shard-0
 Demo ready: six roles, Nashik tomato batch (2000 kg), Nashik cold warehouse, two reefers and drivers.
-Demo passwords follow Role123! (for example, Admin123!).
+Only new demo accounts use the role defaults. Existing passwords are unchanged.
 ```
 
-### Seeded Demo Credentials
+### Initial credentials for newly seeded demo accounts
+
+The seed preserves every existing account, including its password. An account created by an older seed or changed by a user may have a different password.
 
 | Role | Email | Password | Full Name |
 |---|---|---|---|
@@ -452,8 +454,20 @@ Follow these steps to demonstrate the full application lifecycle:
 - **Fix**: Update `destination` in `frontend/vercel.json` to your actual Render URL (e.g. `https://agrichain-backend.onrender.com/api/:path*`), commit, and push.
 
 ### 3. Login Fails with 401 Unauthorized
-- **Cause**: Demo user was not seeded, or wrong password was entered.
-- **Fix**: Run `seed_demo.py` as detailed in Part F. Passwords are case-sensitive (e.g., `Admin123!`, `Farmer123!`).
+A login response of `401 Invalid credentials` occurs before session creation. Check the private backend log for `Login rejected` at the time of the request. Confirm the database matches the intended Atlas cluster and Render’s `DATABASE_NAME`. The local default is `agri_chain` and the Render blueprint uses `agri_chain_demo`.
+
+- `account_not_found` means no account matched the normalized email. Check the email and database before provisioning any account. Follow Part F only for an isolated demo database.
+- `missing_password_hash` means the account has no stored password hash.
+- `password_verification_failed` means the submitted password did not verify against the stored hash. Repeating the seed preserves the same hash.
+
+To recover an existing admin, use a trusted terminal with the same `MONGODB_URI` and `DATABASE_NAME` as the deployed backend. Verify the database shown before entering a new, unique password at the hidden prompts.
+
+```bash
+cd backend
+python -m app.cli reset-admin-password admin@agrichain.com
+```
+
+This command signs out the selected admin on all devices. It requires an existing active, approved admin and cannot create, promote or reactivate an account. Never wipe a database to fix login.
 
 ### 4. CORS Error in Browser Console
 - **Symptom**: `Access to fetch at ... from origin 'https://YOUR-APP.vercel.app' has been blocked by CORS policy`.
